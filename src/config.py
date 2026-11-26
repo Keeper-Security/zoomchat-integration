@@ -13,9 +13,9 @@
 """
 Configuration management for Keeper Zoom Integration.
 
-All configuration (Zoom credentials, Commander Service Mode URL / API key and
-optional features) is read from a single YAML file. Keeper Secrets Manager
-is not used.
+Configuration is loaded from a YAML file (local development) and from
+Keeper Secrets Manager records (Docker / production, set up by
+``zoom-app-setup``). Values from KSM take precedence over the file.
 """
 
 import os
@@ -35,6 +35,15 @@ DEFAULT_CONFIG_PATHS = [
     "/app/config/zoom_config.yaml",
     os.path.expanduser("~/.keeper/zoom_config.yaml"),
 ]
+
+# KSM client config and record UIDs (or titles): Docker secret files first, then environment variables
+KSM_SECRET_FILES = {
+    "ksm_config": "/run/secrets/ksm-config",
+    "commander_record": "/run/secrets/commander-record",
+    "zoom_record": "/run/secrets/zoom-record",
+}
+DEFAULT_COMMANDER_RECORD = "Commander Service Mode Docker Config"
+DEFAULT_ZOOM_RECORD = "Commander Service Mode Zoom Chat App Config"
 
 
 @dataclass
@@ -94,18 +103,45 @@ class MultiChannelApproverConfig:
     """Mapping of Keeper team name -> Zoom approval channel JID."""
 
 
+@dataclass
+class PEDMConfig:
+    """PEDM (Keeper Endpoint Privilege Manager) approval polling configuration."""
+
+    enabled: bool = False
+    """Poll Commander for pending PEDM requests and post them to the approvals channel"""
+
+    polling_interval_in_sec: int = 120
+    """Seconds between polls (longer after failed polls)"""
+
+
+@dataclass
+class DeviceApprovalConfig:
+    """Cloud SSO device approval polling configuration."""
+
+    enabled: bool = False
+    """Poll Commander for devices waiting for admin approval and post them to the approvals channel"""
+
+    polling_interval_in_sec: int = 120
+    """Seconds between polls (longer after failed polls)"""
+
+
 class Config:
     """
-    Application configuration manager (YAML only).
+    Application configuration manager.
+
+    Loads configuration from a YAML file (for local development) and KSM records (for Docker/production).
     """
 
     def __init__(self, config_path: Optional[str] = None):
         self._data: Dict[str, Any] = {}
         self.source_file: Optional[str] = None
+        self.ksm_loaded: bool = False
 
         path = self._resolve_path(config_path)
         if path:
             self._load_from_file(path)
+
+        self._load_from_ksm()
 
         self._validate()
 
@@ -138,6 +174,51 @@ class Config:
             raise ValueError(f"Could not load config file {config_path}: {e}")
 
     @staticmethod
+    def _read_secret_file(path: str, what: str) -> Optional[str]:
+        if not os.path.exists(path):
+            return None
+        try:
+            with open(path, 'r') as f:
+                logger.debug(f"Read {what} from Docker config file")
+                return f.read().strip() or None
+        except Exception as e:
+            logger.warning(f"Failed to read {what} from Docker config: {e}")
+            return None
+
+    def _load_from_ksm(self):
+        """Load configuration from KSM records (skipped when no KSM config is provided)."""
+        ksm_config = (self._read_secret_file(KSM_SECRET_FILES["ksm_config"], "KSM config")
+                      or os.environ.get('KSM_CONFIG'))
+        commander_record = (self._read_secret_file(KSM_SECRET_FILES["commander_record"], "commander record")
+                            or os.environ.get('COMMANDER_RECORD', DEFAULT_COMMANDER_RECORD))
+        zoom_record = (self._read_secret_file(KSM_SECRET_FILES["zoom_record"], "zoom record")
+                       or os.environ.get('ZOOM_RECORD', DEFAULT_ZOOM_RECORD))
+
+        if not ksm_config:
+            logger.debug("KSM config not found, skipping KSM credential fetch (local development mode)")
+            return
+        if not commander_record and not zoom_record:
+            logger.debug("No KSM record UIDs or titles provided, skipping KSM credential fetch")
+            return
+
+        try:
+            from .ksm_utils import fetch_credentials_from_ksm
+            ksm_data = fetch_credentials_from_ksm(
+                ksm_config=ksm_config,
+                commander_record_title=commander_record,
+                zoom_record_title=zoom_record,
+            )
+            # KSM takes precedence over the file
+            for section, values in ksm_data.items():
+                if not isinstance(self._data.get(section), dict):
+                    self._data[section] = {}
+                self._data[section].update(values)
+            self.ksm_loaded = True
+            logger.info("Loaded configuration from KSM records")
+        except Exception as e:
+            logger.warning(f"Failed to load from KSM: {e}")
+
+    @staticmethod
     def _is_placeholder(value: str) -> bool:
         """True for empty values and the placeholders in zoom_config.example.yaml."""
         v = value.strip().lower()
@@ -161,10 +242,13 @@ class Config:
                 missing.append(f"{section}.{key}")
 
         if missing:
-            where = self.source_file or "zoom_config.yaml (not found)"
+            sources = [s for s in (self.source_file, "KSM records" if self.ksm_loaded else None) if s]
+            where = " and ".join(sources) or "zoom_config.yaml (not found) or KSM (KSM_CONFIG not set)"
             raise ValueError(
                 f"Missing required configuration in {where}: {', '.join(missing)}\n\n"
-                f"Copy zoom_config.example.yaml to zoom_config.yaml and fill in the values, "
+                f"Docker: run zoom-app-setup in Commander and start the generated docker-compose.yml "
+                f"(KSM_CONFIG, COMMANDER_RECORD, ZOOM_RECORD). Local development: copy "
+                f"zoom_config.example.yaml to zoom_config.yaml and fill in the values, "
                 f"or point ${CONFIG_ENV_VAR} at your config file."
             )
 
@@ -248,6 +332,24 @@ class Config:
         return MultiChannelApproverConfig(
             enabled=bool(mc_data.get('enabled', False)),
             teams=teams_map,
+        )
+
+    @property
+    def pedm(self) -> PEDMConfig:
+        """Get PEDM approval polling configuration (optional section; absence => disabled)."""
+        p = self._data.get('pedm', {}) or {}
+        return PEDMConfig(
+            enabled=bool(p.get('enabled', False)),
+            polling_interval_in_sec=max(10, int(p.get('polling_interval_in_sec', 120))),
+        )
+
+    @property
+    def device_approval(self) -> DeviceApprovalConfig:
+        """Get Cloud SSO device approval polling configuration (optional section; absence => disabled)."""
+        d = self._data.get('device_approval', {}) or {}
+        return DeviceApprovalConfig(
+            enabled=bool(d.get('enabled', False)),
+            polling_interval_in_sec=max(10, int(d.get('polling_interval_in_sec', 120))),
         )
 
     @property

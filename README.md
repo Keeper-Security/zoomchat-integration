@@ -2,12 +2,13 @@
 
 Keeper Security chatbot for Zoom Team Chat.
 This version implements **`/keeper request-record`**, **`/keeper request-folder`**, **`/keeper one-time-share`**,
-**`/keeper create-secret`** and **`/keeper help`**,
-as a **user-managed** Zoom app (admin-managed for production, per the SOW). The remaining SOW command,
+**`/keeper create-secret`**, **`/keeper help`**, **PEDM approval cards** and **Cloud SSO device approval cards**,
+as an **admin-managed** Zoom app (production, per the SOW); a **user-managed** app works for single-user development. The remaining SOW command,
 `request-pamworkflow`, replies "not available yet"; unknown sub-commands show help.
 
-Configuration (Zoom credentials, Commander Service Mode URL and API key) comes from a
-single **YAML file**. Keeper Secrets Manager is not used.
+Configuration (Zoom credentials, Commander Service Mode URL and API key) comes from **Keeper Secrets Manager**
+records created by Commander's `zoom-app-setup` (Docker / production), or from a **YAML file** for local
+development. KSM values take precedence over the file.
 
 To create and add the Zoom app itself, see [integrationsetup.md](integrationsetup.md).
 
@@ -92,6 +93,47 @@ Nothing is stored on the server for this flow, and submitted values are never lo
 
 Every outcome is written to the audit log.
 
+### PEDM (Keeper Endpoint Privilege Manager) approvals
+
+With `pedm.enabled: true` the app polls Commander every `pedm.polling_interval_in_sec` (default 120):
+`epm sync-down`, then `epm approval list --type pending --format=json`.
+
+1. Each request without a card gets a **Privilege Elevation Approval Request** card in the approvals channel
+   (`zoom.approvals_channel_jid`; multi-channel routing does not apply): user, request ID, type, expiry, created,
+   agent UID, command details (CommandLine: executable, path, command; PrivilegeElevation: executable, path,
+   full path) with description and justification, and **Approve** / **Deny**.
+2. A click runs `epm approval action --approve|--deny <uid>`. The buttons are replaced with *Approved by* /
+   *Denied by*, *Already processed (approved/denied elsewhere)* when Commander no longer has the request, or
+   *Approval/Denial failed* with the error. A second click on the same card gets a DM that it was already processed.
+3. There is no self-approval check and no requester DM: the requester is an endpoint account, not a Zoom user,
+   and the PEDM agent shows them the outcome.
+
+Cards are stored in `data/pedm_approvals.json`, so a restart doesn't post them again. A card is removed
+7 days after it was resolved or Commander stopped listing it (record and folder requests in
+`data/approvals.json` are kept 30 days). A failed poll doesn't
+stop polling: the wait doubles after each failure in a row (at most 30 minutes) and goes back to the
+interval after a good poll. Cards are sent as the user who added the app (`GET /v2/users/me` with the
+stored OAuth token gives the account ID and user JID), because no Zoom event triggers them.
+
+### Cloud SSO device approvals
+
+With `device_approval.enabled: true` the app polls `device-approve --reload --format=json` every
+`device_approval.polling_interval_in_sec` (default 120) and works like the PEDM cards above
+(same storage in `data/device_approvals.json`, clean-up, back-off and outcomes):
+
+1. Each device waiting for admin approval gets a **Cloud SSO Device Approval Request** card: user email,
+   device ID, name, type, client version, IP address, location (when Commander has it) and request time (UTC),
+   with **Approve Device** / **Deny Device**.
+2. A click runs `device-approve --approve|--deny <device ID>`, then lists the pending devices again to confirm
+   the device is gone. Commander skips a device it can't approve (for example, the user's encryption key isn't
+   available to the enterprise) without an error, so a device that is still waiting is shown as *Approval failed*
+   with the reason instead of *Approved*.
+3. *Already processed* is shown when Commander reports "There are no pending devices" or "No matching devices
+   found". With nothing pending, `device-approve` only logs a line, which Service Mode reports as
+   `Invalid JSON response`; the app reads that as "no devices", and any other error as a failed poll.
+4. A device keeps its device ID when it asks again (for example after a denial). A listed device whose request
+   time differs from its stored card gets a new card.
+
 ### Implementation notes
 
 | Area | How it works |
@@ -100,9 +142,10 @@ Every outcome is written to the audit log.
 | Request state | Zoom sends only the clicked value, so requests and approver choices are stored in `data/approvals.json` ([src/approval_store.py](src/approval_store.py)) and survive restarts |
 | Search results | Form card in the channel: editable search box + dropdown of results + submit button (`chat_message.submit` event); Zoom dropdowns can't be filtered by typing |
 | Bare command | Shows usage (chatbots can't open modals) |
-| User email | `zoom.user_emails` in the config, then `GET /v2/users/me` with the OAuth token stored at `/zoom/oauth/callback` when the app is added (a user-managed token can only read the user who added the app) |
-| Private replies | DM from the bot (`visible_to_user` needs an admin-managed app) |
+| User email | Email in the event (if any), `zoom.user_emails`, `GET /v2/users/me`, then `GET /v2/users/{id}` with the OAuth token stored at `/zoom/oauth/callback` when the app is added. Admin-managed: the admin's token reads any user (`user:read:user:admin`). User-managed: only the user who added the app, so map others in `zoom.user_emails` |
+| Private replies | DM from the bot |
 | UID requests for NSF records | Use the NSF roles and `nsf-share-record` |
+| PEDM / device approval | [src/background/approval_poller.py](src/background/approval_poller.py) is the shared poller; [pedm_poller.py](src/background/pedm_poller.py) and [device_poller.py](src/background/device_poller.py) list the requests; [src/handlers/polled_approvals.py](src/handlers/polled_approvals.py) handles Approve / Deny |
 
 ---
 
@@ -113,7 +156,8 @@ run_zoom.py                     entry point
 zoom_config.example.yaml        configuration template (copy to zoom_config.yaml)
 src/
   app.py                        Flask webhook server, signature check, event routing
-  config.py                     YAML config loader and validation
+  config.py                     config loader (YAML file, then KSM records) and validation
+  ksm_utils.py                  reads the zoom-app-setup KSM records
   zoom_client.py                Zoom API: chatbot token, send/edit message, user email, OAuth
   keeper_client.py              Commander Service Mode: search, get, share-record, nsf-share-record, ...
   approval_store.py             persisted approval requests
@@ -123,6 +167,12 @@ src/
   handlers/approvals.py         Approve / Deny buttons and dropdown selections
   handlers/search.py            Search Records / Search Folders button
   handlers/create_record.py     approver Create New Record form on the approval card
+  handlers/polled_approvals.py  Approve / Deny on poller cards (PEDM, device approval)
+  handlers/pedm_approvals.py    PEDM Approve / Deny buttons
+  handlers/device_approvals.py  Cloud SSO Approve Device / Deny Device buttons
+  background/approval_poller.py shared poller: posting, storage, clean-up, back-off
+  background/pedm_poller.py     polls Commander for pending PEDM requests
+  background/device_poller.py   polls Commander for devices waiting for approval
   models.py, utils.py, logger.py, commander_errors.py
 tests/                          end-to-end tests through the webhook with fake Zoom and Commander
 ```
@@ -138,17 +188,21 @@ Follow [integrationsetup.md](integrationsetup.md), with these values:
 | Setting | Value |
 |---|---|
 | Features → Surface → Team Chat → **Slash Command** | `keeper` in production (one app per tenant). A dev app can use another name, e.g. `keeperdemo`; the server ignores the command name. |
-| **Bot Endpoint URL** and Event Subscription | `https://<public-host>/zoom/webhook` |
+| **Bot Endpoint URL** | `https://<public-host>/zoom/webhook` |
+| Event Subscription | **Off** (all events, including form submits, go to the Bot Endpoint URL) |
 | **OAuth Redirect URL** | `https://<public-host>/zoom/oauth/callback` |
-| App management | **User-managed** |
-| Scopes | `imchat:userapp`, `team_chat:read:user_message` |
+| App management | **Admin-managed** (production) or **User-managed** (development) |
+| Scopes | Admin-managed: `imchat:bot`, `user:read:user:admin`. User-managed: `imchat:userapp`. No chat message scopes |
 
-After the app is running behind the public URL, add (or re-add) the app (**Local test → Add app**). Zoom
-redirects to `/zoom/oauth/callback`, which stores your token in `data/zoom_oauth_token.json`, and the token
-is refreshed automatically. That token resolves the email of the user who added the app. Every other
-requester must be mapped in `zoom.user_emails` (their Zoom user ID is logged as
-`... by <name> (<user id>) -> ...`), otherwise Approve fails with *"Could not resolve the requester's Zoom
-email"*.
+After the app is running behind the public URL, add (or re-add) the app from the browser (**Local test → Add app**).
+Zoom redirects to `/zoom/oauth/callback`, which stores the token in `data/zoom_oauth_token.json`, and the token
+is refreshed automatically.
+
+- **Admin-managed:** an account admin adds the app once for the account. Their token resolves the email of
+  **any** requester. If that user loses the admin role, add the app again as a permanent admin.
+- **User-managed:** the token resolves only the email of the user who added the app. Every other requester must
+  be mapped in `zoom.user_emails` (their Zoom user ID is logged as `... by <name> (<user id>) -> ...`), otherwise
+  Approve fails with *"Could not resolve the requester's Zoom email"*.
 
 Add the app to the approvals channel and use the channel's JID for `zoom.approvals_channel_jid`. A channel
 link `https://<host>/launch/chat/v2/<base64>` decodes to `{"sid":"<channel JID>"}`.
@@ -164,10 +218,28 @@ Run Service Mode as the Keeper service account. The command allowlist
 must include:
 
 ```
-search, get, share-record, nsf-share-record, share-folder, nsf-share-folder, list-sf, one-time-share, share-report, tree, record-add, nsf-record-add, sync-down, server, list-team
+search, get, share-record, nsf-share-record, share-folder, nsf-share-folder, list-sf, one-time-share, share-report, tree, record-add, nsf-record-add, sync-down, server, list-team, epm, device-approve
 ```
 
+`epm` is needed only for PEDM approvals (`pedm.enabled: true`) and `device-approve` only for Cloud SSO
+device approvals (`device_approval.enabled: true`).
+
 ### 3. Configuration
+
+**Docker / production (KSM):** run `zoom-app-setup` in Commander (see Step 13 of
+[integrationsetup.md](integrationsetup.md)). It stores the configuration in two vault records and writes a
+`docker-compose.yml` that passes the app `KSM_CONFIG`, `COMMANDER_RECORD` and `ZOOM_RECORD`. No config file is used.
+
+| Record | Fields read by the app |
+|---|---|
+| `COMMANDER_RECORD` (default title *Commander Service Mode Docker Config*) | `service_url`, `api_key` (written by Service Mode) |
+| `ZOOM_RECORD` (default title *Commander Service Mode Zoom Chat App Config*) | `zoom_client_id`, `zoom_client_secret`, `zoom_bot_jid`, `zoom_secret_token`, `zoom_approvals_channel_jid`, `zoom_public_endpoint_url` (the OAuth Redirect URL is `https://<same host>/zoom/oauth/callback`); optional `pedm_enabled`, `pedm_polling_interval`, `device_approval_enabled`, `device_approval_polling_interval` |
+
+The KSM config and record UIDs (or titles) are read from the Docker secret files `/run/secrets/ksm-config`,
+`/run/secrets/commander-record` and `/run/secrets/zoom-record`, then from the environment variables. A JSON object
+in a record's notes, keyed by the field names, overrides the fields.
+
+**Local development (YAML):**
 
 ```bash
 cp zoom_config.example.yaml zoom_config.yaml
@@ -176,7 +248,8 @@ chmod 600 zoom_config.yaml
 ```
 
 The config file is found in this order: `$ZOOM_CONFIG_PATH`, `./zoom_config.yaml`, `./config/zoom_config.yaml`,
-`~/.keeper/zoom_config.yaml`.
+`~/.keeper/zoom_config.yaml`. Settings that are not in the KSM records (`zoom.user_emails`,
+`multichannel_approver`, `approvals`, `server`, `storage`) come from this file when it is present.
 
 ### 4. Run
 

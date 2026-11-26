@@ -26,7 +26,8 @@ services:
       - ZOOM_CONFIG_PATH=/app/config/zoom_config.yaml
       - LOG_LEVEL=INFO
     volumes:
-      # Zoom credentials + Commander URL / API key (no KSM)
+      # Local / manual deployment: Zoom credentials + Commander URL / API key from zoom_config.yaml.
+      # zoom-app-setup generates a compose file that passes KSM_CONFIG, COMMANDER_RECORD and ZOOM_RECORD instead.
       - ./zoom_config.yaml:/app/config/zoom_config.yaml:ro
       - ./data:/app/data
       - ./logs:/app/logs

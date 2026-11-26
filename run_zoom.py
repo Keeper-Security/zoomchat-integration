@@ -14,7 +14,9 @@
 Keeper Zoom App - Entry Point
 
 Run this script to start the Keeper Zoom Team Chat integration.
-Configure zoom_config.yaml (or set $ZOOM_CONFIG_PATH) before running.
+Configuration comes from KSM records (KSM_CONFIG, COMMANDER_RECORD, ZOOM_RECORD, set by the
+docker-compose.yml that zoom-app-setup generates) or, for local development, zoom_config.yaml
+(or $ZOOM_CONFIG_PATH).
 """
 
 import warnings

@@ -36,6 +36,7 @@ class FakeZoomClient:
         self.edits = []     # (message_id, content)
         self.dms = []       # (user_jid, content)
         self.emails = {"req-1": "riley@example.com", "app-1": "avery@example.com"}
+        self.app_owner = ("acct-1", "owner-1@xmpp.zoom.us")
         self._n = 0
 
     def send_message(self, to_jid, content, user_jid, account_id=None):
@@ -59,6 +60,9 @@ class FakeZoomClient:
 
     def has_user_token(self):
         return True
+
+    def get_app_owner(self):
+        return self.app_owner
 
     # helpers
     def ephemerals_for(self, user_jid):
@@ -101,6 +105,12 @@ class FakeKeeperClient:
         self.created = []
         self.create_result = {"success": True, "record_uid": "NeWrEcOrDuId0123456789", "title": "x"}
         self.grant_result = {"success": True, "expires_at": "2026-10-30 12:00 UTC"}
+        self.pedm_pending = []      # None = Commander could not be asked
+        self.pedm_actions = []      # (action, approval_uid)
+        self.pedm_result = {"success": True}
+        self.devices_pending = []   # None = Commander could not be asked
+        self.device_actions = []    # (action, device_id)
+        self.device_result = {"success": True}
 
     def health_check(self):
         return True
@@ -161,6 +171,30 @@ class FakeKeeperClient:
         self.shares.append(dict(uid=record_uid, duration=duration_seconds, editable=editable))
         return dict(self.share_result or {"success": True, "share_url": "https://keepersecurity.com/vault/share#SECRET",
                                           "expires_at": "2026-11-13 12:00 IST"})
+
+    def get_pending_pedm_requests(self):
+        if isinstance(self.pedm_pending, Exception):
+            raise self.pedm_pending
+        return None if self.pedm_pending is None else [dict(r) for r in self.pedm_pending]
+
+    def approve_pedm_request(self, approval_uid):
+        self.pedm_actions.append(("approve", approval_uid))
+        return dict(self.pedm_result)
+
+    def deny_pedm_request(self, approval_uid):
+        self.pedm_actions.append(("deny", approval_uid))
+        return dict(self.pedm_result)
+
+    def get_pending_device_approvals(self):
+        return None if self.devices_pending is None else [dict(d) for d in self.devices_pending]
+
+    def approve_device(self, device_id):
+        self.device_actions.append(("approve", device_id))
+        return dict(self.device_result)
+
+    def deny_device(self, device_id):
+        self.device_actions.append(("deny", device_id))
+        return dict(self.device_result)
 
     def get_user_teams(self, email):
         return []

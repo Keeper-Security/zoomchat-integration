@@ -26,6 +26,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .models import (
     AccessRequest,
+    CardStatus,
+    DeviceApprovalRequest,
+    PEDMRequest,
+    PolledApproval,
     FOLDER_PERMANENT_ONLY_PERMISSIONS,
     KeeperFolder,
     KeeperRecord,
@@ -40,6 +44,7 @@ from .utils import (
     format_permission_name,
     get_duration_options,
     is_pam_user_record_type,
+    format_local_time,
     sanitize_hyperlinks,
     truncate_text,
 )
@@ -67,6 +72,12 @@ ACTION_NEW_RECORD_SUBMIT = "newrecsub"
 # Permission model is a pair of buttons: dropdowns and radios on a form card send no event until submit
 ACTION_PERMISSION_MODEL = "nrvault"
 SELECT_SELF_DESTRUCT = "nrsd"
+# PEDM approval card (value: "<action>|<PEDM approval UID>|")
+ACTION_PEDM_APPROVE = "pedmok"
+ACTION_PEDM_DENY = "pedmno"
+# Cloud SSO device approval card (value: "<action>|<device ID>|")
+ACTION_DEVICE_APPROVE = "devok"
+ACTION_DEVICE_DENY = "devno"
 
 CLASSIC_PERMISSION_OPTIONS: List[Tuple[str, str]] = [
     (PermissionLevel.VIEW_ONLY.value, "View Only"),
@@ -723,6 +734,162 @@ def update_approval_card(zoom_client, request: AccessRequest,
         user_jid=request.requester_jid,
         account_id=request.account_id,
     )
+
+
+# ----------------------------------------------------------------------
+# Polled approval cards (PEDM, Cloud SSO devices)
+# ----------------------------------------------------------------------
+
+PEDM_TITLE = "Privilege Elevation Approval Request"
+DEVICE_TITLE = "Cloud SSO Device Approval Request"
+PEDM_FIELD_MAX = 150
+
+
+def _card_color(request: PolledApproval) -> str:
+    return {
+        CardStatus.PENDING: COLOR_PENDING,
+        CardStatus.APPROVED: COLOR_APPROVED,
+        CardStatus.ALREADY_PROCESSED: COLOR_NEUTRAL,
+    }.get(request.status, COLOR_DENIED)
+
+
+def _card_outcome(request: PolledApproval) -> Dict[str, Any]:
+    """Status block that replaces the buttons once a polled card is resolved."""
+    footer = f"Updated {request.resolved_at}"
+    if request.status == CardStatus.APPROVED:
+        return _status_section(COLOR_APPROVED, f"Approved by {request.approver_name}", [], footer, NOTE_SUCCESS)
+    if request.status == CardStatus.DENIED:
+        return _status_section(COLOR_DENIED, f"Denied by {request.approver_name}", [], footer, NOTE_ERROR)
+    if request.status == CardStatus.ALREADY_PROCESSED:
+        return _status_section(COLOR_NEUTRAL, "Already processed (approved/denied elsewhere)",
+                               [f"Checked by {request.approver_name}"], footer, NOTE_WARN)
+    verb = "Approval" if request.action == "approve" else "Denial"
+    return _status_section(COLOR_DENIED, f"{verb} failed", [request.status_text or "Unknown error"],
+                           footer, NOTE_ERROR)
+
+
+def _card_controls(request: PolledApproval, approve: Tuple[str, str], deny: Tuple[str, str]) -> Dict[str, Any]:
+    """``approve`` / ``deny``: (button label, action). Buttons while pending, the outcome after."""
+    if request.status != CardStatus.PENDING:
+        return _card_outcome(request)
+    return _buttons([
+        (approve[0], encode_value(approve[1], request.approval_id), "Primary"),
+        (deny[0], encode_value(deny[1], request.approval_id), "Danger"),
+    ])
+
+
+def _send_card(zoom_client, request: PolledApproval, content: Dict[str, Any]) -> str:
+    """Post a polled card to ``request.channel_jid``; returns the message ID."""
+    return zoom_client.send_message(
+        to_jid=request.channel_jid,
+        content=content,
+        user_jid=request.user_jid,
+        account_id=request.account_id,
+    )
+
+
+def _edit_card(zoom_client, request: PolledApproval, content: Dict[str, Any]) -> None:
+    if not request.message_id:
+        logger.warning(f"No message_id for {request.approval_id}; cannot update card")
+        return
+    zoom_client.edit_message(
+        message_id=request.message_id,
+        to_jid=request.channel_jid,
+        content=content,
+        user_jid=request.user_jid,
+        account_id=request.account_id,
+    )
+
+
+def _pedm_time(dt: Optional[datetime], fallback: str) -> str:
+    return format_local_time(dt) if dt else fallback
+
+
+def _pedm_details(request: PEDMRequest) -> List[Dict[str, Any]]:
+    # Paths need ":" and "/", so only the free-text justification is sanitized
+    def short(text: str) -> str:
+        return truncate_text(text or "", PEDM_FIELD_MAX)
+
+    if request.approval_type == "CommandLine":
+        pairs = [
+            ("Executable", short(request.file_name)),
+            ("Path", short(request.file_path)),
+            ("Command", short(request.command)),
+            ("Description", short(request.description)),
+        ]
+        wide = ("Command", "Description")
+    else:  # PrivilegeElevation
+        pairs = [
+            ("Executable", short(request.file_name)),
+            ("Path", short(request.file_path)),
+            ("Full Path", short(request.full_path)),
+            ("Description", short(request.description)),
+        ]
+        wide = ("Full Path", "Description")
+    justification = sanitize_hyperlinks(truncate_text(request.justification, 500)) or "No justification provided"
+    return [
+        {"type": "message", "text": "Command Details", "style": {"bold": True}},
+        _fields(pairs + [("Justification", justification)], wide=wide + ("Justification",)),
+    ]
+
+
+def build_pedm_card(request: PEDMRequest) -> Dict[str, Any]:
+    """PEDM approval card: request details, then Approve / Deny or the outcome."""
+    color = _card_color(request)
+    username = request.username or "Unknown user"
+    body: List[Dict[str, Any]] = [
+        _section(color, [_fields([
+            ("User", username),
+            ("Request ID", request.approval_uid),
+            ("Type", request.approval_type),
+            ("Expires", _pedm_time(request.expires_datetime, f"{request.expire_in} minutes from creation")),
+            ("Created", _pedm_time(request.created_datetime, request.created)),
+            ("Agent UID", request.agent_uid),
+        ])]),
+        DIVIDER,
+        _section(color, _pedm_details(request)),
+        DIVIDER,
+        _card_controls(request, ("Approve", ACTION_PEDM_APPROVE), ("Deny", ACTION_PEDM_DENY)),
+    ]
+    return {"head": _head(PEDM_TITLE, f"from {username}"), "body": body}
+
+
+def post_pedm_card(zoom_client, request: PEDMRequest) -> str:
+    return _send_card(zoom_client, request, build_pedm_card(request))
+
+
+def update_pedm_card(zoom_client, request: PEDMRequest) -> None:
+    _edit_card(zoom_client, request, build_pedm_card(request))
+
+
+def build_device_card(request: DeviceApprovalRequest) -> Dict[str, Any]:
+    """Cloud SSO device approval card: device details, then Approve / Deny Device or the outcome."""
+    email = request.email or "Unknown user"
+    pairs = [
+        ("User Email", email),
+        ("Device ID", request.device_id),
+        ("Device Name", request.device_name or "Unknown Device"),
+        ("Device Type", request.device_type or "Unknown"),
+        ("Client Version", request.client_version or "Unknown"),
+        ("IP Address", request.ip_address or "Unknown"),
+    ]
+    if request.location:
+        pairs.append(("Location", request.location))
+    pairs.append(("Requested", f"{request.date} UTC" if request.date else "Unknown"))
+    body: List[Dict[str, Any]] = [
+        _section(_card_color(request), [_fields(pairs)]),
+        DIVIDER,
+        _card_controls(request, ("Approve Device", ACTION_DEVICE_APPROVE), ("Deny Device", ACTION_DEVICE_DENY)),
+    ]
+    return {"head": _head(DEVICE_TITLE, f"from {email}"), "body": body}
+
+
+def post_device_card(zoom_client, request: DeviceApprovalRequest) -> str:
+    return _send_card(zoom_client, request, build_device_card(request))
+
+
+def update_device_card(zoom_client, request: DeviceApprovalRequest) -> None:
+    _edit_card(zoom_client, request, build_device_card(request))
 
 
 def now_display() -> str:

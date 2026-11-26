@@ -7,7 +7,7 @@
 #   chmod 600 zoom_config.yaml
 
 # ============================================================
-# ZOOM (Marketplace -> Develop -> your user-managed General App)
+# ZOOM (Marketplace -> Develop -> your General App, admin- or user-managed)
 # ============================================================
 zoom:
   client_id: "YOUR_CLIENT_ID"                   # Basic Information -> App Credentials
@@ -36,7 +36,9 @@ server:
 # KEEPER COMMANDER SERVICE MODE
 # ============================================================
 # The service must allow these commands (service-create -c):
-#   search, get, share-record, nsf-share-record, share-folder, nsf-share-folder, list-sf, one-time-share, share-report, tree, record-add, nsf-record-add, sync-down, server, list-team
+#   search, get, share-record, nsf-share-record, share-folder, nsf-share-folder, list-sf, one-time-share, share-report, tree, record-add, nsf-record-add, sync-down, server, list-team, epm, device-approve
+# (epm is needed only when pedm.enabled is true, device-approve only when
+# device_approval.enabled is true)
 keeper:
   service_url: "http://localhost:8900/api/v2"
   api_key: "your-keeper-api-key"
@@ -57,6 +59,27 @@ multichannel_approver:
   teams:
     - name: "Developer Team"
       channel_jid: "xxxxxxxx@conference.xmpp.zoom.us"
+
+# ============================================================
+# PEDM (Keeper Endpoint Privilege Manager)
+# ============================================================
+# Poll Commander for pending privilege elevation requests and post them to
+# zoom.approvals_channel_jid with Approve / Deny buttons. Cards are sent as
+# the user who added the app (needs the OAuth token from /zoom/oauth/callback).
+pedm:
+  enabled: false
+  polling_interval_in_sec: 120  # how often to check for PEDM requests
+
+# ============================================================
+# CLOUD SSO DEVICE APPROVAL
+# ============================================================
+# Poll Commander for Cloud SSO devices waiting for admin approval and post them
+# to zoom.approvals_channel_jid with Approve Device / Deny Device buttons.
+# Sent as the user who added the app, like PEDM cards. The Commander Service
+# Mode account must be an admin that can approve devices for these users.
+device_approval:
+  enabled: false
+  polling_interval_in_sec: 120  # how often to check for device approval requests
 
 # ============================================================
 # APPROVALS

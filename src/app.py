@@ -30,9 +30,12 @@ from typing import Any, Callable, Dict, Optional
 from flask import Flask, jsonify, request
 
 from .approval_store import ApprovalStore
+from .background import DeviceApprovalPoller, PEDMPoller, open_device_store, open_pedm_store
 from .commands import handle_command
 from .config import Config
 from .handlers import handle_form_submit, handle_interactive_action, handle_interactive_select
+from .handlers.device_approvals import handle_device_action, is_device_action
+from .handlers.pedm_approvals import handle_pedm_action, is_pedm_action
 from .keeper_client import KeeperClient
 from .logger import logger
 from .views import build_usage_content
@@ -63,7 +66,19 @@ class KeeperZoomApp:
 
         self.zoom_client = zoom_client or ZoomClient(self.config.zoom, self.config.data_dir)
         self.store = store or ApprovalStore(self.config.data_dir)
+        self.pedm_store = open_pedm_store(self.config.data_dir)
+        self.device_store = open_device_store(self.config.data_dir)
         logger.ok("Zoom client initialized")
+
+        pedm = self.config.pedm
+        self.pedm_poller = PEDMPoller(
+            self.zoom_client, self.keeper_client, self.config, self.pedm_store,
+            interval=pedm.polling_interval_in_sec,
+        )
+        self.device_poller = DeviceApprovalPoller(
+            self.zoom_client, self.keeper_client, self.config, self.device_store,
+            interval=self.config.device_approval.polling_interval_in_sec,
+        )
 
         self.run_async = run_async
         self.executor = ThreadPoolExecutor(
@@ -82,10 +97,12 @@ class KeeperZoomApp:
     # Event dispatch
     # ------------------------------------------------------------------
 
-    def _dispatch(self, fn: Callable, payload: Dict[str, Any]):
+    def _dispatch(self, fn: Callable, payload: Dict[str, Any], store: Optional[ApprovalStore] = None):
+        store = store or self.store
+
         def run():
             try:
-                fn(payload, self.zoom_client, self.config, self.keeper_client, self.store)
+                fn(payload, self.zoom_client, self.config, self.keeper_client, store)
             except Exception as e:
                 logger.error(f"Unhandled error in {fn.__name__}: {e}", exc_info=True)
 
@@ -121,7 +138,12 @@ class KeeperZoomApp:
             )
             self._dispatch(handle_command, payload)
         elif event_type == "interactive_message_actions":
-            self._dispatch(handle_interactive_action, payload)
+            if is_pedm_action(payload):
+                self._dispatch(handle_pedm_action, payload, self.pedm_store)
+            elif is_device_action(payload):
+                self._dispatch(handle_device_action, payload, self.device_store)
+            else:
+                self._dispatch(handle_interactive_action, payload)
         elif event_type == "interactive_message_select":
             self._dispatch(handle_interactive_select, payload)
         elif event_type == "chat_message.submit":
@@ -215,6 +237,16 @@ class KeeperZoomApp:
                 "No Zoom OAuth token stored yet. Requester emails are looked up with it; "
                 "add/re-add the app so Zoom redirects to /zoom/oauth/callback."
             )
+
+        if self.config.pedm.enabled:
+            self.pedm_poller.start()
+        else:
+            logger.info("PEDM polling is disabled (set pedm.enabled: true in the config to enable)")
+        if self.config.device_approval.enabled:
+            self.device_poller.start()
+        else:
+            logger.info("Cloud SSO device approval polling is disabled "
+                        "(set device_approval.enabled: true in the config to enable)")
         print("=" * 60 + "\n")
 
         try:
@@ -222,4 +254,6 @@ class KeeperZoomApp:
         except KeyboardInterrupt:
             logger.info("Shutting down Keeper Zoom App...")
         finally:
+            self.pedm_poller.stop()
+            self.device_poller.stop()
             self.executor.shutdown(wait=False)

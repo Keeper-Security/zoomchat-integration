@@ -12,6 +12,8 @@
 
 """Data models for Keeper Zoom Integration."""
 
+import json
+from datetime import datetime, timedelta
 from enum import Enum
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Any, Union
@@ -283,3 +285,188 @@ class AccessRequest:
     def from_dict(cls, data: Dict[str, Any]) -> 'AccessRequest':
         known = {f for f in cls.__dataclass_fields__}
         return cls(**{k: v for k, v in data.items() if k in known})
+
+
+class CardStatus:
+    """States of a card posted by a poller (PEDM and Cloud SSO device approvals)."""
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    ALREADY_PROCESSED = "already_processed"
+    """Approved, denied or expired outside Zoom before the approver clicked"""
+    FAILED = "failed"
+
+    FINAL = (APPROVED, DENIED, ALREADY_PROCESSED, FAILED)
+
+
+@dataclass
+class PolledApproval:
+    """
+    Approval card state shared by requests the app polls Commander for. Subclasses add the
+    request fields; both are persisted by :class:`~src.approval_store.ApprovalStore`.
+    """
+
+    status: str = CardStatus.PENDING
+    channel_jid: str = ""
+    message_id: Optional[str] = None
+    account_id: str = ""
+    user_jid: str = ""
+    """Zoom user the card is sent on behalf of (the user who added the app)"""
+
+    action: Optional[str] = None
+    """``approve`` or ``deny``: the button that resolved the card"""
+
+    approver_name: Optional[str] = None
+    resolved_at: Optional[str] = None
+    status_text: Optional[str] = None
+    """Commander error when ``status`` is ``failed``"""
+
+    gone_at: Optional[float] = None
+    """When Commander stopped listing the request as pending while the card was still open"""
+
+    @property
+    def approval_id(self) -> str:
+        raise NotImplementedError
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]):
+        known = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def _info_value(entries: List[str], key: str) -> str:
+    """Value of ``key=...`` in Commander's ``account_info`` / ``application_info`` arrays."""
+    prefix = f"{key}="
+    for entry in entries or []:
+        if isinstance(entry, str) and entry.startswith(prefix):
+            return entry[len(prefix):]
+    return ""
+
+
+@dataclass
+class PEDMRequest(PolledApproval):
+    """A pending privilege elevation request from ``epm approval list``."""
+
+    approval_uid: str = ""
+    """PEDM approval request UID (``epm approval action --approve/--deny <uid>``)"""
+
+    approval_type: str = ""
+    """``CommandLine`` or ``PrivilegeElevation``"""
+
+    agent_uid: str = ""
+    """UID of the PEDM agent on the endpoint"""
+
+    username: str = ""
+    """Endpoint account requesting elevation (not a Zoom user)"""
+
+    command: str = ""
+    file_name: str = ""
+    file_path: str = ""
+    description: str = ""
+    justification: str = ""
+
+    expire_in: int = 30
+    """Minutes after ``created`` until the request expires"""
+
+    created: str = ""
+    """ISO timestamp from Commander"""
+
+    @property
+    def approval_id(self) -> str:
+        return self.approval_uid
+
+    @property
+    def full_path(self) -> str:
+        if not (self.file_path and self.file_name):
+            return self.command or "Unknown"
+        separator = '\\' if '\\' in self.file_path or ':' in self.file_path else '/'
+        return f"{self.file_path.rstrip(separator)}{separator}{self.file_name}"
+
+    @property
+    def created_datetime(self) -> Optional[datetime]:
+        try:
+            return datetime.fromisoformat(self.created.replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            return None
+
+    @property
+    def expires_datetime(self) -> Optional[datetime]:
+        created = self.created_datetime
+        return created + timedelta(minutes=self.expire_in) if created else None
+
+    @classmethod
+    def from_commander(cls, data: Dict[str, Any]) -> 'PEDMRequest':
+        """Parse one entry of ``epm approval list --format=json``."""
+        app_info = data.get('application_info') or []
+
+        justification = ""
+        raw = data.get('justification') or ""
+        if raw:
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+                justification = parsed.get('text', '') if isinstance(parsed, dict) else str(raw)
+            except (ValueError, TypeError):
+                justification = str(raw)
+
+        try:
+            expire_in = int(data.get('expire_in') or 30)
+        except (ValueError, TypeError):
+            expire_in = 30
+
+        return cls(
+            approval_uid=str(data.get('approval_uid') or ''),
+            approval_type=str(data.get('approval_type') or ''),
+            agent_uid=str(data.get('agent_uid') or ''),
+            username=_info_value(data.get('account_info'), 'Username'),
+            command=_info_value(app_info, 'CommandLine'),
+            file_name=_info_value(app_info, 'FileName'),
+            file_path=_info_value(app_info, 'FilePath'),
+            description=_info_value(app_info, 'Description'),
+            justification=justification,
+            expire_in=expire_in,
+            created=str(data.get('created') or ''),
+        )
+
+
+@dataclass
+class DeviceApprovalRequest(PolledApproval):
+    """A Cloud SSO device waiting for admin approval (``device-approve --reload --format=json``)."""
+
+    device_id: str = ""
+    """Commander's short device ID (``device-approve --approve/--deny <device_id>``)"""
+
+    email: str = ""
+    """Keeper user the device belongs to"""
+
+    device_name: str = ""
+    device_type: str = ""
+    ip_address: str = ""
+    client_version: str = ""
+    location: str = ""
+
+    date: str = ""
+    """When the device asked for approval (UTC, ``YYYY-MM-DD HH:MM:SS``). The device ID stays the
+    same when a device asks again, so a new date means a new request."""
+
+    @property
+    def approval_id(self) -> str:
+        return self.device_id
+
+    @classmethod
+    def from_commander(cls, data: Dict[str, Any]) -> 'DeviceApprovalRequest':
+        def text(key: str) -> str:
+            return str(data.get(key) or '')
+
+        return cls(
+            device_id=text('device_id'),
+            email=text('email'),
+            device_name=text('device_name'),
+            device_type=text('device_type'),
+            ip_address=text('ip_address'),
+            client_version=text('client_version'),
+            location=text('location'),
+            date=text('date'),
+        )

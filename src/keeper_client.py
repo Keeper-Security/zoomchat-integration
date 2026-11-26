@@ -17,9 +17,11 @@ Commander commands used by the record, folder, one-time share and
 create-secret flows: ``search``, ``get``, ``share-record``,
 ``nsf-share-record``, ``share-folder``, ``nsf-share-folder``, ``list-sf``,
 ``one-time-share``, ``share-report``, ``tree``, ``record-add``,
-``nsf-record-add``, ``sync-down``, ``server`` and ``list-team``.
+``nsf-record-add``, ``sync-down``, ``server`` and ``list-team``; ``epm`` for
+PEDM approvals and ``device-approve`` for Cloud SSO device approvals.
 """
 
+import json
 import re
 import shlex
 import threading
@@ -1189,3 +1191,166 @@ class KeeperClient:
         except Exception as e:
             logger.error(f"Exception creating record: {type(e).__name__}")
             return {'success': False, 'error': f"Error creating record: {type(e).__name__}"}
+
+    # ------------------------------------------------------------------
+    # PEDM (Endpoint Privilege Manager) approvals
+    # ------------------------------------------------------------------
+
+    # Commander errors for a request that was already approved, denied or expired
+    _PEDM_ALREADY_PROCESSED = ("does not exist or cannot be modified", "approval request does not exist")
+
+    def sync_pedm_data(self) -> bool:
+        """``epm sync-down``: refresh Commander's PEDM cache before listing requests."""
+        result_data, err = self._submit_and_poll("epm sync-down", max_wait=30)
+        if err:
+            logger.warning(f"PEDM sync did not complete: {err.get('error')}")
+            return False
+        if result_data.get('status') == 'success':
+            logger.debug("PEDM data synced from server")
+            return True
+        logger.error(f"PEDM sync failed: {self._error_message(result_data)}")
+        return False
+
+    def get_pending_pedm_requests(self) -> Optional[List[Dict[str, Any]]]:
+        """
+        Pending PEDM approval requests (``epm approval list --type pending``).
+        Returns ``[]`` when there are none and ``None`` when Commander could not be asked.
+        """
+        if not self.sync_pedm_data():
+            logger.warning("PEDM sync failed, listing pending requests anyway")
+
+        result_data, err = self._submit_and_poll("epm approval list --type pending --format=json", max_wait=30)
+        if err:
+            logger.warning(f"PEDM list did not complete: {err.get('error')}")
+            return None
+        if result_data.get('status') != 'success':
+            logger.error(f"PEDM list failed: {self._error_message(result_data)}")
+            return None
+
+        data = result_data.get('data')
+        if isinstance(data, str):
+            try:
+                data = json.loads(data) if data.strip() else None
+            except ValueError:
+                logger.error("PEDM list returned data that is not JSON")
+                return None
+        if data is None:
+            # No requests (or PEDM not enabled for the enterprise)
+            return []
+        if isinstance(data, list):
+            logger.debug(f"Retrieved {len(data)} pending PEDM request(s)")
+            return data
+        logger.error(f"Unexpected PEDM list data type: {type(data).__name__}")
+        return None
+
+    def approve_pedm_request(self, approval_uid: str) -> Dict[str, Any]:
+        """``epm approval action --approve <uid>``."""
+        return self._pedm_action(approval_uid, "approve")
+
+    def deny_pedm_request(self, approval_uid: str) -> Dict[str, Any]:
+        """``epm approval action --deny <uid>``."""
+        return self._pedm_action(approval_uid, "deny")
+
+    def _pedm_action(self, approval_uid: str, action: str) -> Dict[str, Any]:
+        """
+        Returns ``{'success': True}``, or ``{'success': False, 'error': ...}`` with
+        ``already_processed`` set when the request was resolved elsewhere.
+        """
+        logger.info(f"PEDM {action}: {approval_uid}")
+        result_data, err = self._submit_and_poll(f"epm approval action --{action} {approval_uid}", max_wait=10)
+        if err:
+            return err
+        if result_data.get('status') == 'success':
+            return {'success': True}
+
+        error = self._error_message(result_data)
+        combined = f"{result_data.get('error') or ''} {self._message_text(result_data)}".lower()
+        if any(phrase in combined for phrase in self._PEDM_ALREADY_PROCESSED):
+            return {'success': False, 'error': error, 'already_processed': True}
+        return {'success': False, 'error': error}
+
+    # ------------------------------------------------------------------
+    # Cloud SSO device approvals
+    # ------------------------------------------------------------------
+
+    _DEVICE_ID = re.compile(r'^[0-9a-f]+$')
+    # device-approve logs these (no JSON) when the device is no longer waiting
+    _DEVICE_ALREADY_PROCESSED = ("no pending devices", "no matching devices")
+    # ... and these when Commander can't approve the user's device
+    _DEVICE_CANNOT_APPROVE = (
+        "have no accepted account transfers", "did not share encryption key", "you cannot manage these user",
+    )
+
+    def get_pending_device_approvals(self) -> Optional[List[Dict[str, Any]]]:
+        """
+        Devices waiting for admin approval (``device-approve --reload --format=json``).
+        Returns ``[]`` when there are none and ``None`` when Commander could not be asked.
+        """
+        result_data, err = self._submit_and_poll("device-approve --reload --format=json", max_wait=30)
+        if err:
+            logger.warning(f"Device approval list did not complete: {err.get('error')}")
+            return None
+        if result_data.get('status') != 'success':
+            # With nothing pending, device-approve only logs "There are no pending devices to approve",
+            # which Service Mode can't parse as JSON
+            if result_data.get('error') == 'Invalid JSON response':
+                return []
+            logger.error(f"Device approval list failed: {self._error_message(result_data)}")
+            return None
+
+        data = result_data.get('data')
+        if isinstance(data, str):
+            try:
+                data = json.loads(data) if data.strip() else None
+            except ValueError:
+                logger.error("Device approval list returned data that is not JSON")
+                return None
+        if data is None:
+            return []
+        if isinstance(data, list):
+            logger.debug(f"Retrieved {len(data)} pending device approval(s)")
+            return data
+        logger.error(f"Unexpected device approval list data type: {type(data).__name__}")
+        return None
+
+    def approve_device(self, device_id: str) -> Dict[str, Any]:
+        """``device-approve --approve <device_id>``, then confirm the device is no longer waiting."""
+        return self._device_action(device_id, "approve")
+
+    def deny_device(self, device_id: str) -> Dict[str, Any]:
+        """``device-approve --deny <device_id>``, then confirm the device is no longer waiting."""
+        return self._device_action(device_id, "deny")
+
+    def _device_action(self, device_id: str, action: str) -> Dict[str, Any]:
+        """
+        Returns ``{'success': True}``, or ``{'success': False, 'error': ...}`` with
+        ``already_processed`` set when the device was approved or denied elsewhere.
+        """
+        if not self._DEVICE_ID.match(device_id or ''):
+            return {'success': False, 'error': f"Invalid device ID: {device_id}"}
+        logger.info(f"Device {action}: {device_id}")
+        result_data, err = self._submit_and_poll(f"device-approve --{action} {device_id}", max_wait=30)
+        if err:
+            return err
+        if result_data.get('status') != 'success':
+            return {'success': False, 'error': self._error_message(result_data)}
+
+        output = f"{self._message_text(result_data)} {result_data.get('error') or ''}"
+        lowered = output.lower()
+        if any(phrase in lowered for phrase in self._DEVICE_ALREADY_PROCESSED):
+            return {'success': False, 'error': output.strip(), 'already_processed': True}
+        if any(phrase in lowered for phrase in self._DEVICE_CANNOT_APPROVE):
+            return {'success': False, 'error': self._sanitize_commander_error(output)}
+
+        # Commander skips a device it can't approve without saying so, so check it is no longer waiting
+        pending = self.get_pending_device_approvals()
+        if pending is None:
+            logger.warning(f"Could not confirm device {device_id} was {action}d; Commander reported success")
+            return {'success': True}
+        if any((d or {}).get('device_id') == device_id for d in pending):
+            error = f"Commander did not {action} the device: it is still waiting for approval."
+            if action == "approve":
+                error += (" Commander can approve a device only when it can access the user's encryption key"
+                          " (account transfer accepted, or the key shared with the enterprise).")
+            return {'success': False, 'error': error}
+        return {'success': True}

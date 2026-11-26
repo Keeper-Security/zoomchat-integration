@@ -27,7 +27,7 @@ import json
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
 import requests
@@ -107,6 +107,7 @@ class ZoomClient:
         os.makedirs(data_dir, exist_ok=True)
         self._user_token_path = os.path.join(data_dir, "zoom_oauth_token.json")
         self._email_cache: Dict[str, str] = {}
+        self._app_owner: Optional[Tuple[str, str]] = None
 
     # ------------------------------------------------------------------
     # Tokens
@@ -179,6 +180,7 @@ class ZoomClient:
         data = response.json()
         with self._lock:
             self._save_user_token(data)
+            self._app_owner = None
         logger.ok(f"Stored Zoom OAuth token (scopes: {data.get('scope', '')})")
         return True
 
@@ -248,6 +250,36 @@ class ZoomClient:
         except Exception as e:
             logger.warning(f"/users/me lookup failed: {e}")
         return None
+
+    def get_app_owner(self) -> Optional[Tuple[str, str]]:
+        """
+        ``(account_id, user_jid)`` of the user who added the app (``GET /users/me`` with the
+        stored OAuth token). Messages not triggered by a Zoom event (PEDM cards) are sent as this user.
+        """
+        if self._app_owner:
+            return self._app_owner
+        token = self._get_user_token()
+        if not token:
+            return None
+        try:
+            response = self.session.get(
+                f"{API_BASE_URL}/users/me",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+            )
+            if response.status_code != 200:
+                logger.warning(f"/users/me returned HTTP {response.status_code}: {response.text[:200]}")
+                return None
+            me = response.json()
+        except Exception as e:
+            logger.warning(f"/users/me lookup failed: {e}")
+            return None
+        account_id, user_jid = me.get("account_id"), me.get("jid")
+        if not (account_id and user_jid):
+            logger.warning("/users/me did not return account_id and jid")
+            return None
+        self._app_owner = (account_id, user_jid)
+        return self._app_owner
 
     def get_user_email(self, user_id: str, hint: Optional[str] = None) -> Optional[str]:
         """
