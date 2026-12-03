@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -21,7 +21,7 @@ searched). Searches use Commander's current vault cache; "Re-Sync Vault" runs
 
 from typing import Any, Dict, Optional, Tuple
 
-from ..commander_errors import COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED
+from ..commander_errors import COMMAND_NOT_ALLOWED, COMMANDER_RATE_LIMITED, COMMANDER_UNAUTHORIZED
 from ..logger import logger
 from ..views import MAX_SEARCH_RESULTS, NOTE_ERROR, build_searching_card
 from .approvals import InteractionContext, _check_pending, _is_self_approval, _safe_update_card
@@ -100,7 +100,8 @@ def handle_search_records(payload: Dict[str, Any], approval_id: str, zoom_client
                 query, for_one_time_share=request.is_one_time_share,
             )
 
-        if search_error and search_error.get("error_code") in (COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED):
+        if search_error and search_error.get("error_code") in (
+                COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED, COMMANDER_RATE_LIMITED):
             error = " ".join(str(search_error.get("error", "")).split())
             ctx.reply(zoom_client, f"*Commander rejected the search*\n\n{error}\n\n*Search query:* `{query}`",
                       NOTE_ERROR)

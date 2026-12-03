@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -59,16 +59,16 @@ class KeeperZoomApp:
         logger.info("Initializing Keeper Commander Zoom App...")
 
         self.config = config or Config(config_path)
-        logger.ok("Configuration loaded")
+        logger.info("Configuration loaded")
 
         self.keeper_client = keeper_client or KeeperClient(self.config.keeper)
-        logger.ok(f"Keeper client initialized: {self.config.keeper.service_url}")
+        logger.info(f"Keeper client initialized: {self.config.keeper.service_url}")
 
         self.zoom_client = zoom_client or ZoomClient(self.config.zoom, self.config.data_dir)
         self.store = store or ApprovalStore(self.config.data_dir)
         self.pedm_store = open_pedm_store(self.config.data_dir)
         self.device_store = open_device_store(self.config.data_dir)
-        logger.ok("Zoom client initialized")
+        logger.info("Zoom client initialized")
 
         pedm = self.config.pedm
         self.pedm_poller = PEDMPoller(
@@ -87,7 +87,7 @@ class KeeperZoomApp:
 
         self.flask_app = Flask(__name__)
         self._register_routes()
-        logger.ok("All handlers registered")
+        logger.info("All handlers registered")
         logger.info(f"Approval channel: {self.config.zoom.approvals_channel_jid}")
         mc = self.config.multichannel_approver
         if mc.enabled:
@@ -220,7 +220,7 @@ class KeeperZoomApp:
         logger.info(f"Listening on http://{server.host}:{server.port}/zoom/webhook")
 
         if self.keeper_client.health_check():
-            logger.ok("Keeper Service Mode is accessible")
+            logger.info("Keeper Service Mode is accessible")
         else:
             logger.warning("Cannot reach Keeper Service Mode")
             print(f"   URL: {self.config.keeper.service_url}")
@@ -228,7 +228,7 @@ class KeeperZoomApp:
 
         try:
             self.zoom_client.get_bot_token()
-            logger.ok("Zoom chatbot token obtained")
+            logger.info("Zoom chatbot token obtained")
         except Exception as e:
             logger.warning(f"Could not get Zoom chatbot token: {e}")
 

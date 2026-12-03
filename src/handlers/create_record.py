@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -167,5 +167,5 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
         select_item(request, record)
         store.save(request)
         _safe_update_card(zoom_client, request)
-        logger.ok(f"Record created: {record_uid} by {ctx.user_name} for {approval_id}"
+        logger.info(f"Record created: {record_uid} by {ctx.user_name} for {approval_id}"
                   + (" (self-destruct)" if self_destruct else ""))

@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -67,7 +67,7 @@ def run_card_action(payload: Dict[str, Any], zoom_client, config, store, *, appr
         request.resolved_at = format_timestamp()
         if result.get("success"):
             request.status = CardStatus.APPROVED if approve else CardStatus.DENIED
-            logger.ok(f"{label} {key} {'approved' if approve else 'denied'} by {ctx.user_name}")
+            logger.info(f"{label} {key} {'approved' if approve else 'denied'} by {ctx.user_name}")
         elif result.get("already_processed"):
             request.status = CardStatus.ALREADY_PROCESSED
             logger.warning(f"{label} {key} was already processed")

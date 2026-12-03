@@ -6,22 +6,27 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
-"""Logging configuration for Keeper Zoom App."""
+"""
+Logging configuration for Keeper Zoom App.
+
+Console (stdout) plus ``logs/keeper_zoom.log``. The file is rotated by size: at
+``LOG_MAX_BYTES`` (default 10 MB) it is renamed ``keeper_zoom.log.1`` and so on,
+keeping ``LOG_BACKUP_COUNT`` old files (default 5).
+"""
 
 import logging
 import os
 import re
 import sys
+from logging.handlers import RotatingFileHandler
 from typing import Optional
 
-
-# Custom log level for OK messages (between INFO and WARNING)
-OK_LEVEL = 25
-logging.addLevelName(OK_LEVEL, "OK")
+DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 5
 
 
 class KeeperFormatter(logging.Formatter):
@@ -30,7 +35,6 @@ class KeeperFormatter(logging.Formatter):
     FORMATS = {
         logging.DEBUG: "[DEBUG] %(message)s",
         logging.INFO: "[INFO] %(message)s",
-        OK_LEVEL: "[OK] %(message)s",
         logging.WARNING: "[WARN] %(message)s",
         logging.ERROR: "[ERROR] %(message)s",
         logging.CRITICAL: "[CRITICAL] %(message)s",
@@ -63,26 +67,25 @@ class SingleLineFilter(logging.Filter):
         return True
 
 
-class KeeperLogger(logging.Logger):
-    """Custom logger with an 'ok' method for success messages."""
-
-    def ok(self, msg, *args, **kwargs):
-        """Log a success message at OK level."""
-        if self.isEnabledFor(OK_LEVEL):
-            self._log(OK_LEVEL, msg, args, **kwargs)
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, default))
+        return value if value >= 0 else default
+    except (TypeError, ValueError):
+        return default
 
 
 def setup_logger(
     name: str = "keeper",
     level: int = logging.DEBUG,
-    log_file: Optional[str] = None
-) -> KeeperLogger:
+    log_file: Optional[str] = None,
+    max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+    backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+) -> logging.Logger:
     """
-    Set up and return the Keeper logger.
+    Set up and return the Keeper logger. ``log_file`` is rotated at ``max_bytes``
+    with ``backup_count`` old files kept (``max_bytes`` 0 disables rotation).
     """
-    # Register custom logger class
-    logging.setLoggerClass(KeeperLogger)
-
     logger = logging.getLogger(name)
     logger.setLevel(level)
     # waitress configures the root logger; don't print every line twice
@@ -107,7 +110,8 @@ def setup_logger(
             if log_dir and not os.path.exists(log_dir):
                 os.makedirs(log_dir, exist_ok=True)
 
-            file_handler = logging.FileHandler(log_file)
+            file_handler = RotatingFileHandler(log_file, maxBytes=max_bytes, backupCount=backup_count,
+                                               encoding="utf-8")
             file_handler.setLevel(level)
             file_handler.setFormatter(logging.Formatter(
                 "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -127,9 +131,13 @@ _LOG_FILE = os.path.join(_PROJECT_ROOT, "logs", "keeper_zoom.log")
 _LOG_LEVEL = getattr(logging, os.environ.get("LOG_LEVEL", "DEBUG").upper(), logging.DEBUG)
 
 # Initialize the default logger with file logging
-logger = setup_logger(level=_LOG_LEVEL, log_file=_LOG_FILE)
+logger = setup_logger(
+    level=_LOG_LEVEL, log_file=_LOG_FILE,
+    max_bytes=_env_int("LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
+    backup_count=_env_int("LOG_BACKUP_COUNT", DEFAULT_LOG_BACKUP_COUNT),
+)
 
 
-def get_logger(name: str = "keeper") -> KeeperLogger:
+def get_logger(name: str = "keeper") -> logging.Logger:
     """Get a logger instance by name."""
     return logging.getLogger(name)

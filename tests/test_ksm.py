@@ -76,6 +76,7 @@ def ksm(monkeypatch, tmp_path):
     monkeypatch.delenv("ZOOM_CONFIG_PATH", raising=False)
     monkeypatch.chdir(tmp_path)  # no zoom_config.yaml in the default locations
     monkeypatch.setattr("src.config.DEFAULT_CONFIG_PATHS", [])
+    monkeypatch.setattr("src.utils.is_running_in_docker", lambda: False)  # tests may run in a container
     monkeypatch.setattr("src.config.KSM_SECRET_FILES",
                         {k: str(tmp_path / f"missing-{k}") for k in ("ksm_config", "commander_record", "zoom_record")})
     return state

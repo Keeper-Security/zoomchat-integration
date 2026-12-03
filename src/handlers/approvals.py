@@ -6,15 +6,15 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """Handlers for approval card buttons and dropdowns."""
 
 from typing import Any, Dict, Optional
 
-from ..commander_errors import COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED
+from ..commander_errors import RETRYABLE_ERROR_CODES
 from ..models import (
     AccessRequest,
     KeeperFolder,
@@ -355,7 +355,7 @@ def _approve_one_time_share(request: AccessRequest, record, permission, duration
 
     error_message = str(result.get('error', 'Unknown error'))
     error_text = " ".join(error_message.split())
-    if result.get('error_code') in (COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED, "keeper_session_expired"):
+    if result.get('error_code') in RETRYABLE_ERROR_CODES:
         back_to_pending(error_text)
         ctx.reply(
             zoom_client,
@@ -553,8 +553,7 @@ def handle_approve_action(payload, approval_id, zoom_client, config, keeper_clie
             )
             return
 
-        if is_permission_conflict_error(error_message) or error_code in (
-            COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED, "keeper_session_expired"):
+        if is_permission_conflict_error(error_message) or error_code in RETRYABLE_ERROR_CODES:
             # Admin-fixable: keep the request open so it can be approved again
             back_to_pending(error_text)
             ctx.reply(

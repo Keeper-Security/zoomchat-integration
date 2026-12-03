@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -41,7 +41,7 @@ from .models import (
 from .config import KeeperConfig
 from .logger import logger
 from .utils import format_local_time, is_pam_record_type, parse_duration_to_seconds, strip_leading_dashes
-from .commander_errors import log_submit_warning, submit_error
+from .commander_errors import COMMANDER_RATE_LIMITED, KEEPER_THROTTLED, THROTTLED_MESSAGE, log_submit_warning, submit_error
 
 
 class KeeperClient:
@@ -95,14 +95,21 @@ class KeeperClient:
         Commander-side error) and ``(None, error_dict)`` when the submit
         itself failed or polling timed out.
         """
-        try:
-            response = self.session.post(
-                f'{self.base_url}/executecommand-async',
-                json={"command": command},
-                timeout=10,
-            )
-        except Exception as e:
-            return None, {'success': False, 'error': f"Network error: {e}"}
+        for attempt in range(self.RATE_LIMIT_RETRIES + 1):
+            try:
+                response = self.session.post(
+                    f'{self.base_url}/executecommand-async',
+                    json={"command": command},
+                    timeout=10,
+                )
+            except Exception as e:
+                return None, {'success': False, 'error': f"Network error: {e}"}
+            if response.status_code != 429 or attempt == self.RATE_LIMIT_RETRIES:
+                break
+            wait = self._retry_after(response, attempt)
+            logger.warning(f"Commander rate limit reached (HTTP 429); retrying "
+                           f"{command.split(' ', 1)[0]} in {wait:.0f}s")
+            time.sleep(wait)
 
         if response.status_code != 202:
             log_submit_warning(response.status_code, command.split(' ', 1)[0])
@@ -118,16 +125,35 @@ class KeeperClient:
         result_data = self._poll_for_result(request_id, max_wait=max_wait)
         if not result_data:
             return None, {'success': False, 'error': "Command timed out or failed"}
+        if result_data.get('error_code') == KEEPER_THROTTLED:
+            return None, {'success': False, 'error_code': KEEPER_THROTTLED, 'error': THROTTLED_MESSAGE}
 
         return result_data, None
+
+    # HTTP 429: retries of a rejected submit, and the longest wait between them
+    RATE_LIMIT_RETRIES = 2
+    MAX_RETRY_WAIT = 10.0
+    # Result polling: every request counts against Service Mode's rate limit, so poll gently
+    POLL_INTERVAL = 1.0
+    MAX_POLL_INTERVAL = 3.0
+
+    @classmethod
+    def _retry_after(cls, response, attempt: int) -> float:
+        """Seconds to wait after HTTP 429: ``Retry-After`` when sent, else 2 s, 4 s, ... (capped)."""
+        try:
+            seconds = float(response.headers.get('Retry-After'))
+        except (TypeError, ValueError, AttributeError):
+            seconds = 2.0 * (attempt + 1)
+        return max(1.0, min(seconds, cls.MAX_RETRY_WAIT))
 
     def _poll_for_result(self, request_id: str, max_wait: int = 15) -> Optional[Dict[str, Any]]:
         """
         Poll for an async command result until it completes or times out.
         """
-        poll_interval = 0.5
-        max_poll_interval = 2.0
+        poll_interval = self.POLL_INTERVAL
+        max_poll_interval = self.MAX_POLL_INTERVAL
         elapsed = 0.0
+        rate_limited = 0
 
         while elapsed < max_wait:
             try:
@@ -150,7 +176,23 @@ class KeeperClient:
                         logger.warning(f"Unknown status: {status}")
                 elif response.status_code == 202:
                     logger.debug("Async command still processing, waiting...")
-
+                elif response.status_code == 429:
+                    try:
+                        body = response.json() or {}
+                    except ValueError:
+                        body = {}
+                    if body.get('result_code') not in (None, '', 'rate_limited'):
+                        # The command ran, but Keeper's servers throttled it
+                        logger.warning(f"Keeper throttled the command: {body.get('error') or 'Too Many Requests'}")
+                        return {'status': 'error', 'error': THROTTLED_MESSAGE, 'error_code': KEEPER_THROTTLED,
+                                'http_status': 429}
+                    # Service Mode's own limit on result polling: wait, then ask again
+                    wait = self._retry_after(response, rate_limited)
+                    rate_limited += 1
+                    logger.warning(f"Commander rate limit reached while polling; waiting {wait:.0f}s")
+                    time.sleep(wait)
+                    elapsed += wait
+                    continue
                 elif response.status_code in (400, 500):
                     logger.error(f"Poll returned {response.status_code} - returning error immediately")
                     try:
@@ -279,7 +321,7 @@ class KeeperClient:
             f'search -c r "{safe_query}" --format=json', max_wait=30
         )
         if err:
-            if err.get('error_code') in ('command_not_allowed', 'commander_unauthorized'):
+            if err.get('error_code') in ('command_not_allowed', 'commander_unauthorized', COMMANDER_RATE_LIMITED):
                 return [], err
             logger.debug(f"Record search failed: {err.get('error')}")
             return [], None
@@ -424,7 +466,7 @@ class KeeperClient:
             f'search -c s,d "{safe_query}" --format=json', max_wait=30
         )
         if err:
-            if err.get('error_code') in ('command_not_allowed', 'commander_unauthorized'):
+            if err.get('error_code') in ('command_not_allowed', 'commander_unauthorized', COMMANDER_RATE_LIMITED):
                 return [], err
             logger.debug(f"Folder search failed: {err.get('error')}")
             return [], None
@@ -582,7 +624,7 @@ class KeeperClient:
             logger.warning(f"sync-down did not complete: {err.get('error')}")
             return False, None
         if result_data.get('status') == 'success':
-            logger.ok("Vault synced from server")
+            logger.info("Vault synced from server")
             self._share_report_rows = None  # sharing may have changed
             return True, None
         error = self._error_message(result_data)

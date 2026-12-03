@@ -285,6 +285,16 @@ docker compose up -d --build
 docker logs -f keeper-zoom-app
 ```
 
+**Logs:** stdout (Docker keeps it) and `logs/keeper_zoom.log`, rotated by size: at `LOG_MAX_BYTES`
+(default 10 MB) the file moves to `keeper_zoom.log.1` and so on, keeping `LOG_BACKUP_COUNT` files (default 5).
+`LOG_LEVEL` sets the level (default `DEBUG`; use `INFO` in production).
+
+**Rate limits:** Commander Service Mode allows 60 requests a minute, 600 an hour and 6000 a day per client by
+default, and every command is one submit plus a few result polls. On HTTP 429 the app waits (`Retry-After`, at most
+10 s) and retries a submit up to twice; an approval that still can't run stays open with the reason, and the PEDM /
+device pollers back off. If you run both pollers with short intervals, raise the limit with `KEEPER_RATE_LIMIT`
+(e.g. `120/minute`) on the Commander Service Mode container. Zoom API 429s are retried once.
+
 `keeper.service_url` inside Docker: `http://commander-zoom:8900/api/v2` (`localhost` is rewritten to this
 automatically).
 
@@ -297,18 +307,3 @@ automatically).
 
 Then in Zoom: `/keeper request-record "prod db" Need to run migration` → the card appears in the approvals
 channel → Search Records → select a record → Approve → the requester gets a DM.
-
----
-
-## Not confirmed against a live Zoom account
-
-The request and response shapes follow Zoom's chatbot documentation but have not been run against a live
-account yet. Check these during the first setup:
-
-- The `chat_message.submit` payload for the results dropdown (`submit_items[]`). The handler logs the raw items at DEBUG and
-  accepts the value under `value`, `selected_option.value` or `selected_item.value`.
-- `divider` and `alert` blocks, and `radio_buttons` inside a form card, in the chatbot (not App Card Builder) message API.
-- The `interactive_message_select` payload (`selectedItems[].value`) and how dropdown `selected_item`
-  renders after a card edit.
-- Whether `bot_notification` includes the user's email. If it does, it's used directly and the OAuth token
-  isn't needed for that request.

@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -91,7 +91,7 @@ class ApprovalPoller:
         thread_name = f"{self.name.lower().replace(' ', '-')}-poller"
         self.thread = threading.Thread(target=self._poll_loop, name=thread_name, daemon=True)
         self.thread.start()
-        logger.ok(f"{self.name} poller started (interval: {self.interval}s)")
+        logger.info(f"{self.name} poller started (interval: {self.interval}s)")
 
     def stop(self):
         """Stop the background polling thread."""
@@ -118,7 +118,7 @@ class ApprovalPoller:
 
             if ok:
                 if failures:
-                    logger.ok(f"{self.name} polling recovered after {failures} failed poll(s)")
+                    logger.info(f"{self.name} polling recovered after {failures} failed poll(s)")
                 failures = 0
             else:
                 failures += 1
@@ -187,7 +187,7 @@ class ApprovalPoller:
             logger.error(f"Failed to post {self.label} {key}: {e}")
             return
         self.store.save(request)
-        logger.ok(f"Posted {self.label} {key} to the approvals channel")
+        logger.info(f"Posted {self.label} {key} to the approvals channel")
 
     def _forget_resolved(self, current: Set[str]):
         """

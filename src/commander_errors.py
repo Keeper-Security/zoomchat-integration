@@ -11,6 +11,21 @@ from .logger import logger
 COMMAND_NOT_ALLOWED = "command_not_allowed"
 COMMANDER_UNAUTHORIZED = "commander_unauthorized"
 COMMANDER_SUBMIT_FAILED = "commander_submit_failed"
+COMMANDER_RATE_LIMITED = "commander_rate_limited"
+"""Commander Service Mode's own request limit (HTTP 429, ``result_code`` ``rate_limited``)"""
+KEEPER_THROTTLED = "keeper_throttled"
+"""Keeper's servers throttled the command Commander ran (HTTP 429 on the result)"""
+
+RATE_LIMITED_MESSAGE = (
+    "Commander Service Mode is receiving too many requests (HTTP 429). Wait a minute and try again.\n\n"
+    "Its limit is 60 requests per minute and 600 per hour per client by default; an administrator can "
+    "raise it with KEEPER_RATE_LIMIT on the Commander Service Mode container."
+)
+THROTTLED_MESSAGE = "Keeper is throttling requests right now. Wait a few minutes and try again."
+
+# Errors that leave an approval open so it can be approved again once fixed (or after waiting)
+RETRYABLE_ERROR_CODES = (COMMAND_NOT_ALLOWED, COMMANDER_UNAUTHORIZED, "keeper_session_expired",
+                         COMMANDER_RATE_LIMITED, KEEPER_THROTTLED)
 
 
 COMMAND_NOT_ALLOWED_MESSAGE = (
@@ -42,6 +57,9 @@ def submit_error(status_code: int) -> Dict[str, Any]:
             ),
         }
 
+    if status_code == 429:
+        return {"success": False, "error_code": COMMANDER_RATE_LIMITED, "error": RATE_LIMITED_MESSAGE}
+
     return {
         "success": False,
         "error_code": COMMANDER_SUBMIT_FAILED,
@@ -69,6 +87,10 @@ def log_submit_warning(status_code: int, command_name: Optional[str] = None) -> 
             "%s: HTTP 401. Verify Commander Service Mode credentials and restart the app.",
             prefix,
         )
+        return
+
+    if status_code == 429:
+        logger.warning("%s: HTTP 429, Commander Service Mode rate limit reached", prefix)
         return
 
     logger.error("%s: HTTP %s", prefix, status_code)

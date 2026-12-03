@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -182,7 +182,7 @@ class ZoomClient:
         with self._lock:
             self._save_user_token(data)
             self._app_owner = None
-        logger.ok(f"Stored Zoom OAuth token (scopes: {data.get('scope', '')})")
+        logger.info(f"Stored Zoom OAuth token (scopes: {data.get('scope', '')})")
         return True
 
     def has_user_token(self) -> bool:
@@ -357,6 +357,8 @@ class ZoomClient:
     # Messages
     # ------------------------------------------------------------------
 
+    MAX_RETRY_WAIT = 10.0
+
     def _post(self, method: str, path: str, body: Dict[str, Any]) -> requests.Response:
         token = self.get_bot_token()
         response = self.session.request(
@@ -375,6 +377,22 @@ class ZoomClient:
                 method,
                 f"{API_BASE_URL}{path}",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json=body,
+                timeout=10,
+            )
+        if response.status_code == 429:
+            # Zoom rate limit: wait as told (at most MAX_RETRY_WAIT seconds) and retry once
+            try:
+                wait = float(response.headers.get("Retry-After"))
+            except (TypeError, ValueError, AttributeError):
+                wait = 2.0
+            wait = max(1.0, min(wait, self.MAX_RETRY_WAIT))
+            logger.warning(f"Zoom API rate limit reached (HTTP 429) on {method} {path}; retrying in {wait:.0f}s")
+            time.sleep(wait)
+            response = self.session.request(
+                method,
+                f"{API_BASE_URL}{path}",
+                headers={"Authorization": f"Bearer {self.get_bot_token()}", "Content-Type": "application/json"},
                 json=body,
                 timeout=10,
             )

@@ -6,8 +6,8 @@
 #              |_|
 #
 # Keeper Commander
-# Copyright 2022 Keeper Security Inc.
-# Contact: ops@keepersecurity.com
+# Copyright 2026 Keeper Security Inc.
+# Contact: commander@keepersecurity.com
 #
 
 """
@@ -331,7 +331,7 @@ def _create_record(button_value, inputs, payload, user_jid, message_id, account_
 
     record_uid = result.get("record_uid", "Unknown")
     _edit(zoom_client, message_id, user_jid, account_id, build_create_secret_result(title, record_uid, folder_path))
-    logger.ok(f"Record '{title}' ({record_uid}) created by {user_jid} in {folder_path}")
+    logger.info(f"Record '{title}' ({record_uid}) created by {user_jid} in {folder_path}")
 
     obj = payload.get("object") or {}
     email = zoom_client.get_user_email(payload.get("operator_id", ""), hint=None)
