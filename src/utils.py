@@ -17,6 +17,7 @@ import re
 import uuid
 from datetime import datetime
 from typing import Any, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .logger import logger
 
@@ -212,12 +213,19 @@ def format_timestamp(dt: Optional[datetime] = None) -> str:
     return dt.strftime('%Y-%m-%d %H:%M:%S')
 
 
-def format_local_time(dt: datetime) -> str:
+def format_local_time(dt: datetime, timezone_name: Optional[str] = None) -> str:
     """
     Format an expiry time with its timezone. Zoom cards have no per-viewer
-    timezone token, so the server timezone is shown.
+    timezone token: channel cards show the server timezone, and DMs can pass the
+    reader's Zoom profile timezone (e.g. ``Asia/Kolkata``).
     """
-    return dt.astimezone().strftime('%Y-%m-%d %H:%M %Z').strip()
+    tz = None
+    if timezone_name:
+        try:
+            tz = ZoneInfo(timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = None
+    return dt.astimezone(tz).strftime('%Y-%m-%d %H:%M %Z').strip()
 
 
 def truncate_text(text: str, max_length: int = 100) -> str:

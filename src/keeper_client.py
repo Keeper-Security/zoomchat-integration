@@ -28,7 +28,7 @@ import threading
 import time
 import requests
 from typing import List, Optional, Dict, Any, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from .models import (
     FOLDER_PERMANENT_ONLY_PERMISSIONS,
@@ -692,10 +692,14 @@ class KeeperClient:
             cmd_parts.extend(permission_flags)
 
             if permission in PERMANENT_ONLY_PERMISSIONS or duration_seconds is None:
+                # "never" sets no expiration; without it an earlier expiry on the share would stay
+                cmd_parts.extend(["--expire-in", "never"])
+                expires_ts = None
                 expires_at_str = "Never (Permanent)"
             else:
                 cmd_parts.extend(["--expire-in", self._format_duration(duration_seconds)])
-                expires_at_str = format_local_time(datetime.now() + timedelta(seconds=duration_seconds))
+                expires_ts = time.time() + duration_seconds
+                expires_at_str = format_local_time(datetime.fromtimestamp(expires_ts))
                 if rotate_on_expire:
                     cmd_parts.append("--rotate-on-expiration")
 
@@ -719,6 +723,7 @@ class KeeperClient:
                 return {
                     'success': True,
                     'expires_at': expires_at_str,
+                    'expires_ts': expires_ts,
                     'permission': permission.value,
                     'duration': 'temporary' if duration_seconds else 'permanent',
                     'rotate_on_expire': bool(
@@ -814,9 +819,13 @@ class KeeperClient:
             cmd_parts = ["nsf-share-record", record_uid, "-e", user_email, "-a", "grant", "-r", role.value]
             if duration_seconds is not None:
                 cmd_parts.extend(["--expire-in", self._format_duration(duration_seconds)])
-                expires_at_str = format_local_time(datetime.now() + timedelta(seconds=duration_seconds))
+                expires_ts = time.time() + duration_seconds
+                expires_at_str = format_local_time(datetime.fromtimestamp(expires_ts))
                 duration_label = 'temporary'
             else:
+                # "never" sets no expiration; without it an earlier expiry on the share would stay
+                cmd_parts.extend(["--expire-in", "never"])
+                expires_ts = None
                 expires_at_str = "Never (Permanent)"
                 duration_label = 'permanent'
             cmd_parts.append("-f")
@@ -838,6 +847,7 @@ class KeeperClient:
                 return {
                     'success': True,
                     'expires_at': expires_at_str,
+                    'expires_ts': expires_ts,
                     'permission': role.value,
                     'duration': duration_label,
                 }
@@ -874,10 +884,14 @@ class KeeperClient:
             if permission in FOLDER_PERMANENT_ONLY_PERMISSIONS:
                 duration_seconds = None
             if duration_seconds is None:
+                # "never" sets no expiration; without it an earlier expiry on the share would stay
+                cmd_parts.extend(["--expire-in", "never"])
+                expires_ts = None
                 expires_at_str = "Never (Permanent)"
             else:
                 cmd_parts.extend(["--expire-in", self._format_duration(duration_seconds)])
-                expires_at_str = format_local_time(datetime.now() + timedelta(seconds=duration_seconds))
+                expires_ts = time.time() + duration_seconds
+                expires_at_str = format_local_time(datetime.fromtimestamp(expires_ts))
                 if rotate_on_expire:
                     cmd_parts.append("--rotate-on-expiration")
             cmd_parts.append("-f")
@@ -910,6 +924,7 @@ class KeeperClient:
                 return {
                     'success': True,
                     'expires_at': expires_at_str,
+                    'expires_ts': expires_ts,
                     'permission': permission.value,
                     'duration': 'temporary' if duration_seconds else 'permanent',
                     'rotate_on_expire': bool(rotate_on_expire and duration_seconds is not None),
@@ -962,9 +977,13 @@ class KeeperClient:
             cmd_parts = ["nsf-share-folder", folder_uid, "-e", user_email, "-a", "grant", "-r", role.value]
             if duration_seconds is not None:
                 cmd_parts.extend(["--expire-in", self._format_duration(duration_seconds)])
-                expires_at_str = format_local_time(datetime.now() + timedelta(seconds=duration_seconds))
+                expires_ts = time.time() + duration_seconds
+                expires_at_str = format_local_time(datetime.fromtimestamp(expires_ts))
                 duration_label = 'temporary'
             else:
+                # "never" sets no expiration; without it an earlier expiry on the share would stay
+                cmd_parts.extend(["--expire-in", "never"])
+                expires_ts = None
                 expires_at_str = "Never (Permanent)"
                 duration_label = 'permanent'
 
@@ -985,6 +1004,7 @@ class KeeperClient:
                 return {
                     'success': True,
                     'expires_at': expires_at_str,
+                    'expires_ts': expires_ts,
                     'permission': role.value,
                     'duration': duration_label,
                 }
@@ -1035,10 +1055,12 @@ class KeeperClient:
                 logger.error("One-time share created but no URL found in the Commander response")
                 return {'success': False, 'error': "Share link created but URL not found in response"}
 
+            expires_ts = time.time() + duration_seconds
             return {
                 'success': True,
                 'share_url': share_url,
-                'expires_at': format_local_time(datetime.now() + timedelta(seconds=duration_seconds)),
+                'expires_at': format_local_time(datetime.fromtimestamp(expires_ts)),
+                'expires_ts': expires_ts,
                 'duration': expire_in,
             }
         except Exception as e:

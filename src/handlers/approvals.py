@@ -333,10 +333,14 @@ def _approve_one_time_share(request: AccessRequest, record, permission, duration
         request.status = RequestStatus.APPROVED
         request.resolved_at = now_display()
         request.expires_at = result.get('expires_at', duration_text)
+        request.expires_ts = result.get('expires_ts')
         store.save(request)
         _safe_update_card(zoom_client, request)
         zoom_client.send_dm(
-            request.requester_jid, build_share_link_content(request, result['share_url']), request.account_id,
+            request.requester_jid,
+            build_share_link_content(request, result['share_url'],
+                                     zoom_client.get_user_timezone(request.requester_id)),
+            request.account_id,
         )
         logger.info(format_approval_audit_log(
             approval_id=approval_id,
@@ -491,12 +495,14 @@ def handle_approve_action(payload, approval_id, zoom_client, config, keeper_clie
 
             request.status = RequestStatus.APPROVED
             request.expires_at = result.get('expires_at', duration_text)
+            request.expires_ts = result.get('expires_ts')
             request.rotate_scheduled = bool(result.get('rotate_on_expire'))
             store.save(request)
             _safe_update_card(zoom_client, request)
             zoom_client.send_dm(
                 request.requester_jid,
-                build_access_granted_content(request, keeper_client.server_domain),
+                build_access_granted_content(request, keeper_client.server_domain,
+                                             zoom_client.get_user_timezone(request.requester_id)),
                 request.account_id,
             )
             logger.info(format_approval_audit_log(

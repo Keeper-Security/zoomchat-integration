@@ -252,6 +252,10 @@ class AccessRequest:
     resolved_at: Optional[str] = None
     status_text: Optional[str] = None
     expires_at: Optional[str] = None
+    """Expiry as shown on the channel card (server timezone)"""
+
+    expires_ts: Optional[float] = None
+    """Expiry as a Unix timestamp, so DMs can show it in the reader's own timezone"""
     rotate_scheduled: bool = False
 
     @property

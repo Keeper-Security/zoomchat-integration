@@ -206,7 +206,7 @@ Endpoint paths used by the app:
    | `imchat:bot` | ✅ | | Chatbot: slash commands, cards, button clicks, form submits. Added automatically with Team Chat on an admin-managed app |
    | `imchat:userapp` | | ✅ | The same for a user-managed app (added automatically) |
    | `user:read:user:admin` | ✅ | | Look up the requester's email (`GET /users/{id}`) |
-   | `user:read:user` | | Not needed | `GET /users/me` (email of the user who added the app) works with `imchat:userapp` alone |
+   | `user:read:user` | | ✅ | Look up the email of the user who added the app (`GET /users/me`). Without it Zoom answers `does not contain scopes:[user:read:user:admin, user:read:user]` |
 
    Don't add chat message scopes (`team_chat:read:user_message` / `…:admin`): the app never reads chat messages, and
    with event subscription off (Step 6) Zoom doesn't require them. They also need extra role privileges
@@ -440,7 +440,8 @@ The two manifests differ only in `oauth_information.usage` and `scopes`. Other f
     "development_redirect_uri": "https://<public-host>/zoom/oauth/callback",
     "oauth_allow_list": ["https://<public-host>/zoom/oauth/callback", "https://<public-host>"],
     "scopes": [
-      { "scope": "imchat:userapp", "optional": false }
+      { "scope": "imchat:userapp", "optional": false },
+      { "scope": "user:read:user", "optional": false }
     ]
   }
 }
@@ -469,6 +470,7 @@ To update an existing app later (e.g. a new sub-command): app → **Basic Inform
 | Slash command does nothing, no log line | Typing an old/deleted app's command, or the app isn't added to that chat | Use `/keeper …`; remove the old app from the channel |
 | App shows **DELETED** in Team Chat, card buttons disabled | Welcome message Sender set to *Your app* with no title, or the app it was installed from was deleted | Step 7: set the Welcome message Sender to **Zoom** with a title, then re-add the app. Otherwise re-add the current app (Step 9) and update every value in `zoom_config.yaml` from it. |
 | `Event is for bot … but zoom.bot_jid is …` warning | `bot_jid` is from another app or environment | Set `zoom.bot_jid` to the JID in the warning |
+| `/users/me returned HTTP 400 … does not contain scopes:[user:read:user:admin, user:read:user]` | The app's token has no user read scope | Add `user:read:user` (user-managed) or `user:read:user:admin` (admin-managed) in Step 8, then add the app again (Step 9) so a new token is issued |
 | Requester email lookup fails (`Could not resolve email`) | User-managed: the token can only read the user who added the app. Admin-managed: no stored token, or the user who added the app is no longer an admin | User-managed: add the requester's Zoom user ID (from the log) to `zoom.user_emails`. Admin-managed: an account admin adds the app again (Step 9) |
 | Changes not taking effect | Scopes changed without re-authorizing | Re-add the app (Step 9) |
 

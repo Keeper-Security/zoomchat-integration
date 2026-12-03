@@ -144,6 +144,7 @@ With `device_approval.enabled: true` the app polls `device-approve --reload --fo
 | Bare command | Shows usage (chatbots can't open modals) |
 | User email | Email in the event (if any), `zoom.user_emails`, `GET /v2/users/me`, then `GET /v2/users/{id}` with the OAuth token stored at `/zoom/oauth/callback` when the app is added. Admin-managed: the admin's token reads any user (`user:read:user:admin`). User-managed: only the user who added the app, so map others in `zoom.user_emails` |
 | Private replies | DM from the bot |
+| Times | Expiry times in the requester's DMs (access granted, one-time share link) use the requester's Zoom profile timezone. Everything else, including channel cards, uses the server timezone (UTC in Docker unless `TZ` is set on the container, e.g. `TZ: Asia/Kolkata`) |
 | UID requests for NSF records | Use the NSF roles and `nsf-share-record` |
 | PEDM / device approval | [src/background/approval_poller.py](src/background/approval_poller.py) is the shared poller; [pedm_poller.py](src/background/pedm_poller.py) and [device_poller.py](src/background/device_poller.py) list the requests; [src/handlers/polled_approvals.py](src/handlers/polled_approvals.py) handles Approve / Deny |
 
@@ -192,7 +193,7 @@ Follow [integrationsetup.md](integrationsetup.md), with these values:
 | Event Subscription | **Off** (all events, including form submits, go to the Bot Endpoint URL) |
 | **OAuth Redirect URL** | `https://<public-host>/zoom/oauth/callback` |
 | App management | **Admin-managed** (production) or **User-managed** (development) |
-| Scopes | Admin-managed: `imchat:bot`, `user:read:user:admin`. User-managed: `imchat:userapp`. No chat message scopes |
+| Scopes | Admin-managed: `imchat:bot`, `user:read:user:admin`. User-managed: `imchat:userapp`, `user:read:user`. No chat message scopes |
 
 After the app is running behind the public URL, add (or re-add) the app from the browser (**Local test → Add app**).
 Zoom redirects to `/zoom/oauth/callback`, which stores the token in `data/zoom_oauth_token.json`, and the token

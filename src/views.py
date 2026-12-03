@@ -946,9 +946,17 @@ def build_request_submitted_content(request: AccessRequest) -> Dict[str, Any]:
     }
 
 
+def _expiry_for_reader(request: AccessRequest, timezone_name: Optional[str]) -> str:
+    """Expiry in the DM reader's Zoom timezone when known, else as on the channel card (server time)."""
+    if request.expires_ts and timezone_name:
+        return format_local_time(datetime.fromtimestamp(request.expires_ts), timezone_name)
+    return request.expires_at or format_duration(request.duration)
+
+
 def build_access_granted_content(
     request: AccessRequest,
     server_domain: str = DEFAULT_KEEPER_DOMAIN,
+    timezone_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     item = request.selected_item
     uid = item.uid if item else request.identifier
@@ -959,7 +967,7 @@ def build_access_granted_content(
             ("Request ID", request.approval_id),
             (_noun(request), title),
             ("Permission", format_permission_name(request.permission or "")),
-            ("Expires", request.expires_at or format_duration(request.duration)),
+            ("Expires", _expiry_for_reader(request, timezone_name)),
         ]),
         _message(f"Open in Vault: {_link(get_vault_deep_link(uid, server_domain, request.is_folder))}"),
     ]
@@ -970,7 +978,8 @@ def build_access_granted_content(
     return {"head": _head(_dm_title(request, "Granted")), "body": body}
 
 
-def build_share_link_content(request: AccessRequest, share_url: str) -> Dict[str, Any]:
+def build_share_link_content(request: AccessRequest, share_url: str,
+                             timezone_name: Optional[str] = None) -> Dict[str, Any]:
     """DM with the one-time share link."""
     item = request.selected_item
     return {
@@ -980,7 +989,7 @@ def build_share_link_content(request: AccessRequest, share_url: str) -> Dict[str
                 ("Request ID", request.approval_id),
                 ("Record", item.title if item else request.identifier),
                 ("Permission", format_permission_name(request.permission or "")),
-                ("Expires", request.expires_at or format_duration(request.duration)),
+                ("Expires", _expiry_for_reader(request, timezone_name)),
             ]),
             _message(f"*Share Link:*\n{_link(share_url)}"),
             _note(

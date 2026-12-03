@@ -107,6 +107,7 @@ class ZoomClient:
         os.makedirs(data_dir, exist_ok=True)
         self._user_token_path = os.path.join(data_dir, "zoom_oauth_token.json")
         self._email_cache: Dict[str, str] = {}
+        self._timezone_cache: Dict[str, str] = {}
         self._app_owner: Optional[Tuple[str, str]] = None
 
     # ------------------------------------------------------------------
@@ -245,6 +246,7 @@ class ZoomClient:
             if user_id.lower() in me_ids and me.get("email"):
                 logger.info(f"Resolved Zoom user {user_id} to email via /users/me: {me['email']}")
                 self._email_cache[user_id] = me["email"]
+                self._remember_timezone(user_id, me)
                 return me["email"]
             logger.debug(f"/users/me belongs to a different user than {user_id}")
         except Exception as e:
@@ -280,6 +282,18 @@ class ZoomClient:
             return None
         self._app_owner = (account_id, user_jid)
         return self._app_owner
+
+    def _remember_timezone(self, user_id: str, profile: Dict[str, Any]):
+        timezone = profile.get("timezone")
+        if timezone:
+            self._timezone_cache[user_id] = str(timezone)
+
+    def get_user_timezone(self, user_id: str) -> Optional[str]:
+        """
+        Timezone from the user's Zoom profile (e.g. ``Asia/Kolkata``), known once their email
+        was looked up through the Zoom API. ``None`` when it isn't known: callers use server time.
+        """
+        return self._timezone_cache.get(user_id)
 
     def get_user_email(self, user_id: str, hint: Optional[str] = None) -> Optional[str]:
         """
@@ -318,10 +332,12 @@ class ZoomClient:
                     timeout=10,
                 )
                 if response.status_code == 200:
-                    email = response.json().get("email")
+                    profile = response.json()
+                    email = profile.get("email")
                     if email:
                         logger.info(f"Resolved Zoom user {user_id} to email: {email}")
                         self._email_cache[user_id] = email
+                        self._remember_timezone(user_id, profile)
                         return email
                 logger.debug(
                     f"User lookup with {kind} token returned HTTP {response.status_code}: "

@@ -68,9 +68,53 @@ def test_grant_pam_rotate(make_client):
 
 
 def test_grant_permanent_only_has_no_expiry(make_client):
+    """A permanent-only permission ignores the duration and sends "never", clearing any earlier expiry."""
     kc = make_client()
     kc.grant_record_access(UID, "a@b.com", PermissionLevel.EDIT_AND_SHARE, duration_seconds=3600)
-    assert kc.session.commands[-1] == f"share-record {UID} -e a@b.com -a grant -w -s --force"
+    assert kc.session.commands[-1] == f"share-record {UID} -e a@b.com -a grant -w -s --expire-in never --force"
+
+
+def test_grant_no_expiration_sends_never(make_client):
+    kc = make_client()
+    result = kc.grant_record_access(UID, "a@b.com", PermissionLevel.VIEW_ONLY, duration_seconds=None)
+    assert kc.session.commands[-1] == f"share-record {UID} -e a@b.com -a grant --expire-in never --force"
+    assert result["expires_at"] == "Never (Permanent)" and result["expires_ts"] is None
+
+
+def test_folder_no_expiration_sends_never(make_client):
+    kc = make_client()
+    kc.grant_folder_access(UID, "a@b.com", PermissionLevel.MANAGE_RECORDS, duration_seconds=None)
+    command = kc.session.commands[-1]
+    assert command.startswith(f"share-folder {UID} -e a@b.com -a grant") and "--expire-in never" in command
+    # Permanent-only folder permissions also send "never", whatever the duration
+    kc.grant_folder_access(UID, "a@b.com", PermissionLevel.MANAGE_ALL, duration_seconds=3600)
+    assert "--expire-in never" in kc.session.commands[-1] and "--expire-in 1h" not in kc.session.commands[-1]
+
+
+def test_nsf_no_expiration_sends_never(make_client):
+    kc = make_client()
+    kc.grant_nsf_record_access(UID, "a@b.com", NSFPermissionRole.VIEWER, duration_seconds=None)
+    assert kc.session.commands[-1] == f"nsf-share-record {UID} -e a@b.com -a grant -r viewer --expire-in never -f"
+    kc.grant_nsf_folder_access(UID, "a@b.com", NSFPermissionRole.CONTENT_MANAGER, duration_seconds=None)
+    assert kc.session.commands[-1] == f"nsf-share-folder {UID} -e a@b.com -a grant -r content-manager --expire-in never"
+
+
+def test_nsf_transfer_ownership_has_no_expiry_flag(make_client):
+    kc = make_client()
+    kc.grant_nsf_record_access(UID, "a@b.com", NSFPermissionRole.TRANSFER_OWNER, duration_seconds=None)
+    assert kc.session.commands[-1] == f"nsf-share-record {UID} -e a@b.com -a owner -f"
+
+
+def test_timed_grants_keep_their_duration(make_client):
+    kc = make_client()
+    kc.grant_record_access(UID, "a@b.com", PermissionLevel.VIEW_ONLY, duration_seconds=3600)
+    assert "--expire-in 1h" in kc.session.commands[-1] and "never" not in kc.session.commands[-1]
+    kc.grant_folder_access(UID, "a@b.com", PermissionLevel.MANAGE_RECORDS, duration_seconds=3600)
+    assert "--expire-in 1h" in kc.session.commands[-1] and "never" not in kc.session.commands[-1]
+    kc.grant_nsf_record_access(UID, "a@b.com", NSFPermissionRole.VIEWER, duration_seconds=3600)
+    assert "--expire-in 1h" in kc.session.commands[-1] and "never" not in kc.session.commands[-1]
+    kc.grant_nsf_folder_access(UID, "a@b.com", NSFPermissionRole.VIEWER, duration_seconds=3600)
+    assert "--expire-in 1h" in kc.session.commands[-1] and "never" not in kc.session.commands[-1]
 
 
 def test_grant_to_owner_is_refused(make_client):
