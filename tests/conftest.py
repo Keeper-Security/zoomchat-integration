@@ -104,6 +104,7 @@ class FakeKeeperClient:
             {"uid": NSF_FOLDER_UID, "name": "NSF Team", "type": "Nested Share Folder", "is_nsf": True},
         ]}
         self.shared_folders_error = None
+        self.read_only_uids = set()  # folders shared with the user without write access
         self.subfolders = {FOLDER_UID: [{"uid": "SuBfOlDeRuId0123456789", "name": "db",
                                          "path": "Staging creds/db", "is_nsf": False}]}
         self.created = []
@@ -154,10 +155,31 @@ class FakeKeeperClient:
         self.nsf_folder_grants.append(dict(uid=folder_uid, email=user_email, role=role, duration=duration_seconds))
         return dict(self.grant_result)
 
-    def get_user_shared_folders(self, email):
+    def get_user_share_info(self, email):
         if self.shared_folders_error:
-            return [], self.shared_folders_error
-        return [dict(f) for f in self.shared_folders.get(email, [])], None
+            return [], set(), self.shared_folders_error
+        folders = [dict(f) for f in self.shared_folders.get(email, []) if f["uid"] not in self.read_only_uids]
+        writable = {f["uid"] for f in folders}
+        # Nested Share subfolders have their own access; here they're writable unless listed read-only
+        for folder in folders:
+            if folder["is_nsf"]:
+                writable |= {sf["uid"] for sf in self.subfolders.get(folder["uid"], [])
+                             if sf["uid"] not in self.read_only_uids}
+        return folders, writable, None
+
+    def get_user_shared_folders(self, email):
+        folders, _, error = self.get_user_share_info(email)
+        return folders, error
+
+    def get_folder_info(self, uid):
+        nsf_parents = {f["uid"] for fs in self.shared_folders.values() for f in fs if f["is_nsf"]}
+        for parent, subs in self.subfolders.items():
+            for sf in subs:
+                if sf["uid"] == uid:
+                    is_nsf = parent in nsf_parents
+                    return {"uid": uid, "name": sf["name"], "path": sf["path"], "is_nsf": is_nsf,
+                            "shared_folder_uid": None if is_nsf else parent}
+        return None
 
     def list_subfolders(self, uid):
         return [dict(sf) for sf in self.subfolders.get(uid, [])]

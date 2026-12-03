@@ -33,13 +33,18 @@ and DMs the link with a security notice to the requester. The link is never post
 stored in `data/approvals.json`.
 
 `/keeper create-secret` uses two form cards in the user's 1:1 chat with the bot:
-1. Pick one of the shared folders shared with the user (`share-report -f`, filtered to their email) from a
-   dropdown, with a *Find shared folder* search box; *Next* loads the subfolders.
+1. Pick one of the shared folders the user can **add records to** (`share-report -f -tu`: their own or a team's
+   *Can Manage Records* / *Can Manage Users & Records*, or NSF *Content Manager* and above) from a dropdown, with a
+   *Find shared folder* search box; *Next* loads the subfolders. View-only folders aren't offered.
 2. Choose where to save it (optional subfolder dropdown of one-line paths, with a *Find folder* box; `tree -s -v`),
    then fill in Title (required), Login, Password, Website Address and Notes.
    A blank password is auto-generated (`password=$GEN`); a typed password passes through Zoom, and the card says so.
 3. `record-add` (Classic) or `nsf-record-add` (Nested Share Folder) creates the record. The user sees the new
    record UID, and a notice (user, title, UID, folder; no secrets) is posted to the approvals channel.
+   Card values come from the client, so before each step the folder is checked again against Commander: the shared
+   folder must still be writable, a Classic subfolder must be inside it (`get <uid> --format=json`), and a Nested Share
+   subfolder needs its own write access. Website Address must be `http://` or `https://`. A record the enterprise role
+   policy refuses (record type, password rules) keeps the form open with the reason and the password cleared.
 
 Nothing is stored on the server for this flow, and submitted values are never logged.
 
@@ -91,7 +96,15 @@ Nothing is stored on the server for this flow, and submitted values are never lo
      a warning on the card, so it can be fixed and approved again.
 4. **Deny** closes the card and sends the requester a DM.
 
-Every outcome is written to the audit log.
+Every outcome is written to the audit log. Each approval is one line, e.g.
+`Approval APR-…: Granted record access (UID: …) for user a@x.com, approved by b@x.com, with View Only permission for
+1 hour, having auto-rotate enabled.` Log messages are kept to one line (line breaks and control characters in user
+text become spaces).
+
+Text from users and from the vault (justifications, search terms, record titles, notes, folder names) is shown on
+cards with `:` and `/` removed and a zero-width space after each `.`, so it can't become a link. Words starting with
+`-` are removed from search terms and command input, and `record-add` values are passed as `--title=…`, so they can't
+become Commander options.
 
 ### PEDM (Keeper Endpoint Privilege Manager) approvals
 

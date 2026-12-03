@@ -23,6 +23,7 @@ from typing import Any, Dict, List
 
 from ..logger import logger
 from ..models import KeeperRecord
+from ..utils import URL_SCHEME_WARNING, clean_field, is_safe_web_url, policy_message
 from ..views import (
     SELECT_SELF_DESTRUCT, SELF_DESTRUCT_DURATIONS,
     build_searching_card, can_create_record, decode_value, select_item, update_approval_card,
@@ -85,10 +86,10 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
     """"Create Record" submit on the approval card form."""
     ctx = InteractionContext(ctx_payload, config)
     inputs = submitted_values(items, (SELECT_SELF_DESTRUCT,))
-    title = inputs.get("nr_title", "").strip()
-    login = inputs.get("nr_login", "").strip()
+    title = clean_field(inputs.get("nr_title", ""))
+    login = clean_field(inputs.get("nr_login", ""))
     password = inputs.get("nr_password", "").strip()
-    url = inputs.get("nr_url", "").strip()
+    url = clean_field(inputs.get("nr_url", ""))
     notes = inputs.get("nr_notes", "").strip()
     self_destruct = decode_value(inputs.get(SELECT_SELF_DESTRUCT, ""))[2]
     if self_destruct not in SELF_DESTRUCT_DURATIONS:
@@ -112,6 +113,9 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
             return
         if not login:
             _show_form_error(request, "Login is required.", prefill, store, zoom_client)
+            return
+        if not is_safe_web_url(url):
+            _show_form_error(request, URL_SCHEME_WARNING, prefill, store, zoom_client)
             return
 
         generate_password = wants_generated_password(password)
@@ -137,7 +141,9 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
         if not result.get("success"):
             error = " ".join(str(result.get("error", "Unknown error")).split())
             logger.error(f"Create record failed for {approval_id}: {error}")
-            _show_form_error(request, error, prefill, store, zoom_client)
+            # Role policy (record type, password rules): the reason, with the password left blank
+            _show_form_error(request, policy_message(result) if result.get("policy") else error,
+                             prefill, store, zoom_client)
             return
 
         record_uid = result.get("record_uid")

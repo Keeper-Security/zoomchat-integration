@@ -164,22 +164,24 @@ def test_get_record_by_uid_picks_exact_match(make_client):
 def test_search_sanitizes_query(make_client):
     kc = make_client(results={"search -c r": {"status": "success", "data": []}})
     kc.search_records('prod"; rm -rf /')
-    assert kc.session.commands[-1] == 'search -c r "prod rm -rf /" --format=json'
+    assert kc.session.commands[-1] == 'search -c r "prod rm rf /" --format=json'  # no "-rf" option
 
 
 def test_create_record_without_folder_and_self_destruct(make_client):
     kc = make_client(results={"record-add": {"status": "success", "message": [UID]},
                               "nsf-record-add": {"status": "success", "message": [UID]}})
     assert kc.create_record("t", login="bob", generate_password=True, self_destruct="1h")["record_uid"] == UID
-    assert kc.session.commands[-1] == "record-add --record-type login --title t --self-destruct 1h login=bob password=$GEN"
+    assert kc.session.commands[-1] == "record-add --record-type login --title=t --self-destruct 1h login=bob password=$GEN"
 
     kc.create_record("t", is_nsf=True, login="bob", generate_password=True, self_destruct="1h")
-    assert kc.session.commands[-1] == "nsf-record-add --record-type login --title t login=bob password=$GEN -f"
+    assert kc.session.commands[-1] == "nsf-record-add --record-type login --title=t login=bob password=$GEN -f"
 
 
 def test_share_report_reused_until_sync(make_client):
-    rows = [{"Shared To": "a@b.com", "Folder UID": UID, "Folder Name": "Prod", "Type": "Shared Folder"},
-            {"Shared To": "c@d.com", "Folder UID": "X" * 22, "Folder Name": "Other", "Type": "Nested Share Folder"}]
+    rows = [{"Shared To": "a@b.com", "Folder UID": UID, "Folder Name": "Prod", "Type": "Shared Folder",
+             "Permissions": "Can Manage Users & Records"},
+            {"Shared To": "c@d.com", "Folder UID": "X" * 22, "Folder Name": "Other", "Type": "Nested Share Folder",
+             "Permissions": "Content Manager"}]
     kc = make_client(results={"share-report": {"status": "success", "data": rows},
                               "sync-down": {"status": "success", "message": []}})
     assert [f["name"] for f in kc.get_user_shared_folders("a@b.com")[0]] == ["Prod"]

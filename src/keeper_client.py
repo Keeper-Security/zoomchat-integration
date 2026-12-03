@@ -40,7 +40,7 @@ from .models import (
 )
 from .config import KeeperConfig
 from .logger import logger
-from .utils import format_local_time, is_pam_record_type, parse_duration_to_seconds
+from .utils import format_local_time, is_pam_record_type, parse_duration_to_seconds, strip_leading_dashes
 from .commander_errors import log_submit_warning, submit_error
 
 
@@ -150,6 +150,7 @@ class KeeperClient:
                         logger.warning(f"Unknown status: {status}")
                 elif response.status_code == 202:
                     logger.debug("Async command still processing, waiting...")
+
                 elif response.status_code in (400, 500):
                     logger.error(f"Poll returned {response.status_code} - returning error immediately")
                     try:
@@ -252,7 +253,8 @@ class KeeperClient:
         for char in dangerous_chars:
             sanitized = sanitized.replace(char, '')
 
-        return sanitized.strip()
+        # A word starting with "-" would reach Commander as an option (e.g. "--format csv")
+        return strip_leading_dashes(sanitized).strip()
 
     def search_records(
         self,
@@ -1083,39 +1085,94 @@ class KeeperClient:
                                  "(Service Mode) and retry."}
         return None
 
-    def get_user_shared_folders(self, user_email: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    # ``share-report -f`` permission labels that allow adding records. Commander spells the
+    # records-only classic label "Cam Manage Records".
+    _CLASSIC_WRITE_PERMISSIONS = frozenset({'cam manage records', 'can manage records', 'can manage users & records'})
+    _NSF_WRITE_PERMISSIONS = frozenset({'content manager', 'content and share manager', 'full manager'})
+    _TEAM_USER_PREFIX = '(team user) '
+
+    @classmethod
+    def _can_write(cls, folder_type: str, permissions: str) -> bool:
+        is_nsf = (folder_type or '').strip().lower() == 'nested share folder'
+        allowed = cls._NSF_WRITE_PERMISSIONS if is_nsf else cls._CLASSIC_WRITE_PERMISSIONS
+        return (permissions or '').strip().lower() in allowed
+
+    def get_user_share_info(
+        self, user_email: str
+    ) -> Tuple[List[Dict[str, Any]], set, Optional[Dict[str, Any]]]:
         """
-        Shared folders shared with ``user_email`` (``share-report -f``), as
-        ``{uid, name, type, is_nsf}``. Returns ``(folders, error)``. Uses Commander's
-        current cache; run :meth:`sync_down` first for folders shared since its last sync.
-        The report is reused for ``SHARE_REPORT_TTL`` seconds (it takes ~10 s to build).
+        Shared folders ``user_email`` can add records to (``share-report -f -tu``), directly or
+        through a team, as ``{uid, name, type, is_nsf}``; also the set of their UIDs, which includes
+        Nested Share subfolders with their own write access. Returns ``(folders, writable_uids, error)``.
+        Uses Commander's current cache; run :meth:`sync_down` first for folders shared since its last
+        sync. The report is reused for ``SHARE_REPORT_TTL`` seconds (it takes ~10 s to build).
         """
         rows, error = self._share_report()
         if error:
-            return [], error
-        folders, seen = [], set()
+            return [], set(), error
+        email = (user_email or '').strip().lower()
+        folders, writable_uids, seen = [], set(), set()
         for item in rows:
-            if not isinstance(item, dict) or str(item.get('Shared To', '')).lower() != user_email.lower():
+            if not isinstance(item, dict):
+                continue
+            shared_to = str(item.get('Shared To', '')).strip().lower()
+            if shared_to.startswith(self._TEAM_USER_PREFIX):
+                shared_to = shared_to[len(self._TEAM_USER_PREFIX):].strip()
+            if not email or shared_to != email:
                 continue
             uid, name = item.get('Folder UID', ''), item.get('Folder Name', '')
             folder_type = item.get('Type', 'Shared Folder')
-            if uid and name and uid not in seen:
+            if not uid or not name or not self._can_write(folder_type, str(item.get('Permissions', ''))):
+                continue
+            writable_uids.add(uid)
+            if uid not in seen:
                 seen.add(uid)
                 folders.append({
                     'uid': uid, 'name': name, 'type': folder_type,
                     'is_nsf': folder_type.strip().lower() == 'nested share folder',
                 })
-        logger.debug(f"Retrieved {len(folders)} shared folder(s) for {user_email}")
-        return folders, None
+        logger.debug(f"Retrieved {len(folders)} writable shared folder(s) for {user_email}")
+        return folders, writable_uids, None
+
+    def get_user_shared_folders(self, user_email: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Shared folders ``user_email`` can add records to; see :meth:`get_user_share_info`."""
+        folders, _, error = self.get_user_share_info(user_email)
+        return folders, error
+
+    def get_folder_info(self, folder_uid: str) -> Optional[Dict[str, Any]]:
+        """
+        One folder from ``get <uid> --format=json`` as ``{uid, name, path, is_nsf, shared_folder_uid}``,
+        or ``None`` unless Commander returns exactly that folder. Used to check a create-secret target
+        on submit instead of trusting values from the card.
+        """
+        uid = (folder_uid or '').strip()
+        if not uid:
+            return None
+        result_data, err = self._submit_and_poll(f"get {shlex.quote(uid)} --format=json", max_wait=15)
+        if err or result_data.get('status') != 'success':
+            return None
+        data = result_data.get('data')
+        if not isinstance(data, dict) or str(data.get('folder_uid', '')) != uid:
+            return None
+        folder_type = str(data.get('type', ''))
+        if folder_type not in ('classic_folder', 'nested_share_folder'):
+            return None
+        return {
+            'uid': uid,
+            'name': str(data.get('name', '')),
+            'path': str(data.get('path', '')),
+            'is_nsf': folder_type == 'nested_share_folder',
+            'shared_folder_uid': str(data['shared_folder_uid']) if data.get('shared_folder_uid') else None,
+        }
 
     SHARE_REPORT_TTL = 600
 
     def _share_report(self) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-        """``share-report -f`` rows for all users, from the cache when it is recent enough."""
+        """``share-report -f -tu`` rows for all users (team members listed per user), cached for a while."""
         with self._share_report_lock:
             if self._share_report_rows is not None and time.time() - self._share_report_at < self.SHARE_REPORT_TTL:
                 return self._share_report_rows, None
-            result_data, err = self._submit_and_poll("share-report -f --format=json", max_wait=30)
+            result_data, err = self._submit_and_poll("share-report -f -tu --format=json", max_wait=30)
             failure = self._commander_failure(result_data, err)
             if failure:
                 return [], failure
@@ -1180,12 +1237,13 @@ class KeeperClient:
         try:
             parts = ["nsf-record-add" if is_nsf else "record-add"]
             if folder_uid:
-                parts.append(f"--folder {shlex.quote(folder_uid)}")
-            parts += ["--record-type login", f"--title {shlex.quote(title)}"]
+                parts.append(f"--folder={shlex.quote(folder_uid)}")
+            # "--option=value": a value starting with "-" can't be read as another option
+            parts += ["--record-type login", f"--title={shlex.quote(title)}"]
             if self_destruct and not is_nsf:
                 parts.append(f"--self-destruct {self._format_duration(parse_duration_to_seconds(self_destruct))}")
             if notes:
-                parts.append(f"--notes {shlex.quote(notes.replace(chr(10), chr(92) + 'n'))}")
+                parts.append(f"--notes={shlex.quote(notes.replace(chr(10), chr(92) + 'n'))}")
             if login:
                 parts.append(f"login={shlex.quote(login)}")
             if password:
@@ -1204,6 +1262,9 @@ class KeeperClient:
                 failure = self._commander_failure(result_data, None)
                 if failure:
                     return failure
+                policy = self._policy_failure(result_data)
+                if policy:
+                    return policy
                 return {'success': False, 'error': f"Failed to create record: {self._error_message(result_data)}"}
 
             record_uid = self._extract_uid_from_create_response(result_data)
@@ -1213,6 +1274,28 @@ class KeeperClient:
         except Exception as e:
             logger.error(f"Exception creating record: {type(e).__name__}")
             return {'success': False, 'error': f"Error creating record: {type(e).__name__}"}
+
+    _PASSWORD_POLICY_PHRASES = (
+        "password must be at least", "password must contain at least",
+        "passphrase must contain at least", "each passphrase word must",
+    )
+
+    @classmethod
+    def _policy_failure(cls, result_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        A record Commander refused under the enterprise role policy, as
+        ``{'success': False, 'policy': 'record_type' | 'password', 'policy_details': [...], 'error'}``.
+        """
+        raw = cls._error_message(result_data)
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        lower = raw.lower()
+        if "restricted by your enterprise role policy" in lower:
+            details = [line for line in lines if "role policy" in line.lower()] or lines
+            return {'success': False, 'policy': 'record_type', 'policy_details': details[:1], 'error': raw}
+        if any(phrase in lower for phrase in cls._PASSWORD_POLICY_PHRASES):
+            details = [line for line in lines if any(p in line.lower() for p in cls._PASSWORD_POLICY_PHRASES)]
+            return {'success': False, 'policy': 'password', 'policy_details': details or lines, 'error': raw}
+        return None
 
     # ------------------------------------------------------------------
     # PEDM (Endpoint Privilege Manager) approvals

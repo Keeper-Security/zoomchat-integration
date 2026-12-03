@@ -17,6 +17,7 @@ import re
 import uuid
 from datetime import datetime
 from typing import Any, Optional, Tuple
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .logger import logger
@@ -45,30 +46,22 @@ def format_approval_audit_log(
     rotate_on_expire: bool = False,
     is_pam: bool = False,
 ) -> str:
-    """Format Keeper approval audit details"""
-    request_type_text = _collapse_for_log(request_type).replace("_", " ")
-    action = f"Granted {request_type_text} access"
-
+    """
+    One audit line per approval, e.g. ``Approval APR-1: Granted record access (UID: abc) for user
+    a@x.com, approved by b@x.com, with View Only permission for 1 hour, having auto-rotate enabled.``
+    """
+    action = ("Created one-time share" if request_type == "one_time_share"
+              else f"Granted {_collapse_for_log(request_type).replace('_', ' ')} access")
     permission_label = format_permission_name(_collapse_for_log(permission, ""))
 
-    details = [
-        f"Approval {_collapse_for_log(approval_id)}: {action}",
-        f"(UID: {_collapse_for_log(identifier)})",
-        f"for user {_collapse_for_log(requester_email)}",
-        f"approved by {_collapse_for_log(approver_email)}",
-        f"with {permission_label} permission",
-        f"for {_collapse_for_log(duration_text)}",
-    ]
-
+    line = (
+        f"Approval {_collapse_for_log(approval_id)}: {action} (UID: {_collapse_for_log(identifier)}) "
+        f"for user {_collapse_for_log(requester_email)}, approved by {_collapse_for_log(approver_email)}, "
+        f"with {permission_label} permission for {_collapse_for_log(duration_text)}"
+    )
     if is_pam and rotate_on_expire:
-        details.append("auto-rotate enabled")
-
-    return ", ".join(details)
-
-
-def is_pam_record_type(record_type: str) -> bool:
-    """True if the record type is a PAM record (pamUser, pamMachine, etc.)."""
-    return bool(record_type) and 'pam' in record_type.lower()
+        line += ", having auto-rotate enabled"
+    return line + "."
 
 
 def is_pam_record_type(record_type: str) -> bool:
@@ -237,17 +230,63 @@ def truncate_text(text: str, max_length: int = 100) -> str:
     return text[:max_length - 3] + "..."
 
 
+ZERO_WIDTH_SPACE = "\u200b"
+
+
 def sanitize_hyperlinks(text: str) -> str:
     """
     Sanitize hyperlinks in text to prevent URL injection attacks.
-    Removes colons and forward slashes that could create clickable URLs.
+    Removes colons and forward slashes, and puts a zero-width space after each dot so a bare
+    domain (``evil.example``) isn't auto-linked either.
     """
     if not text:
         return text
 
     sanitized = text.replace(':', '')
     sanitized = sanitized.replace('/', '')
+    sanitized = sanitized.replace('.', '.' + ZERO_WIDTH_SPACE)
     return sanitized
+
+
+_CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def clean_field(text: Optional[str]) -> str:
+    """Single-line form value: control characters (line breaks included) removed, then trimmed."""
+    return _CONTROL_CHARS.sub('', text or '').strip()
+
+
+def strip_leading_dashes(text: str) -> str:
+    """Remove ``-`` at the start of each word so a value can't become a Commander option."""
+    return re.sub(r'(^|\s)-+', r'\1', text or '')
+
+
+URL_SCHEME_WARNING = "Website Address must start with http:// or https://."
+
+
+def is_safe_web_url(url: Optional[str]) -> bool:
+    """True when ``url`` is empty or an absolute ``http`` / ``https`` URL with a host."""
+    url = (url or '').strip()
+    if not url:
+        return True
+    if any(ch.isspace() for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ('http', 'https') and bool(parts.netloc)
+
+
+def policy_message(result: dict) -> str:
+    """Form warning for a record Commander refused under the enterprise role policy."""
+    details = result.get('policy_details') or []
+    if result.get('policy') == 'password':
+        lines = "\n".join(f"• {line}" for line in details)
+        return (f"Password does not meet your organization's policy.\n{lines}\n"
+                f"Leave Password empty to generate one that meets it.")
+    return (f"{' '.join(details) or 'This record type is restricted by your enterprise role policy.'} "
+            f"Contact your Keeper administrator.")
 
 
 # Maximum allowed length for user input fields
@@ -272,7 +311,7 @@ def sanitize_command_input(text: str) -> str:
     for char in dangerous_chars:
         sanitized = sanitized.replace(char, '')
 
-    return sanitized.strip()
+    return _CONTROL_CHARS.sub('', sanitized).strip().lstrip('-').strip()
 
 
 def sanitize_chat_mentions(text: str) -> str:

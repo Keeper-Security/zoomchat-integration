@@ -14,6 +14,7 @@
 
 import logging
 import os
+import re
 import sys
 from typing import Optional
 
@@ -39,6 +40,27 @@ class KeeperFormatter(logging.Formatter):
         log_fmt = self.FORMATS.get(record.levelno, "[%(levelname)s] %(message)s")
         formatter = logging.Formatter(log_fmt)
         return formatter.format(record)
+
+
+_CONTROL_CHARS = re.compile(r'[\r\n\x00-\x08\x0b-\x1f\x7f]')
+
+
+class SingleLineFilter(logging.Filter):
+    """
+    Log injection guard: user text (titles, search terms, justifications) can't add lines that
+    look like separate log entries. Line breaks and other control characters in the message become
+    spaces; tracebacks (``exc_info``) are formatted separately and keep their lines.
+    """
+
+    def filter(self, record):
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        cleaned = _CONTROL_CHARS.sub(' ', message)
+        if cleaned != message or record.args:
+            record.msg, record.args = cleaned, None
+        return True
 
 
 class KeeperLogger(logging.Logger):
@@ -69,6 +91,8 @@ def setup_logger(
     # Avoid adding duplicate handlers
     if logger.handlers:
         return logger
+
+    logger.addFilter(SingleLineFilter())
 
     # Console handler
     console_handler = logging.StreamHandler(sys.stdout)

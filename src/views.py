@@ -367,6 +367,11 @@ def _request_fields(request: AccessRequest) -> Dict[str, Any]:
     ], wide=("Justification",))
 
 
+def safe_path(path: str) -> str:
+    """A folder path for card text: each part sanitized like other vault text, ``/`` kept between parts."""
+    return " / ".join(sanitize_hyperlinks(part.strip()) for part in (path or "").split("/") if part.strip())
+
+
 def _item_details(item: Item) -> List[Dict[str, Any]]:
     if isinstance(item, KeeperFolder):
         folder_type = "Nested Share Folder" if item.is_nsf else "Shared Folder"
@@ -374,18 +379,18 @@ def _item_details(item: Item) -> List[Dict[str, Any]]:
             folder_type += " (PAM User records)"
         return [
             {"type": "message", "text": "Folder Details", "style": {"bold": True}},
-            _fields([("Name", item.name), ("Type", folder_type), ("UID", item.uid)]),
+            _fields([("Name", sanitize_hyperlinks(item.name)), ("Type", folder_type), ("UID", item.uid)]),
         ]
     record = item
     notes = record.notes or ""
     return [
         {"type": "message", "text": "Record Details", "style": {"bold": True}},
         _fields([
-            ("Title", record.title),
+            ("Title", sanitize_hyperlinks(record.title)),
             ("Type", _record_type_label(record.record_type)),
             ("UID", record.uid),
             ("Folder", "Nested Share Folder" if record.is_nsf else "Classic Share Folder"),
-            ("Description", truncate_text(notes, 200) if notes else "No description"),
+            ("Description", sanitize_hyperlinks(truncate_text(notes, 200)) if notes else "No description"),
         ], wide=("Description",)),
     ]
 
@@ -470,7 +475,7 @@ def _pending_card(request: AccessRequest, form_prefill: Optional[Dict[str, str]]
 
         if not request.search_results:
             items = _search_box(request) + [_note(
-                f"No {noun}s found matching \"{request.current_query}\". Change the search, "
+                f"No {noun}s found matching \"{sanitize_hyperlinks(request.current_query)}\". Change the search, "
                 f"ask the requester for the {noun} UID, or deny the request.", NOTE_WARN,
             )]
             if request.banner:
@@ -908,8 +913,15 @@ def _link(url: str) -> str:
     return f"<{url}>"
 
 
-def get_vault_deep_link(uid: str, server_domain: str = DEFAULT_KEEPER_DOMAIN, is_folder: bool = False) -> str:
-    """Keeper vault deep link for a record or shared folder."""
+_UID_PATTERN = re.compile(r'[A-Za-z0-9_-]{20,24}')
+
+
+def get_vault_deep_link(uid: str, server_domain: str = DEFAULT_KEEPER_DOMAIN,
+                        is_folder: bool = False) -> Optional[str]:
+    """Keeper vault deep link for a record or shared folder; ``None`` unless ``uid`` is a Keeper UID."""
+    uid = (uid or "").strip()
+    if not _UID_PATTERN.fullmatch(uid):
+        return None
     if is_folder:
         return f"https://{server_domain}/vault/#shared_folder/{uid}"
     return f"https://{server_domain}/vault/#detail/{uid}"
@@ -960,7 +972,8 @@ def build_access_granted_content(
 ) -> Dict[str, Any]:
     item = request.selected_item
     uid = item.uid if item else request.identifier
-    title = item.title if item else uid
+    title = sanitize_hyperlinks(item.title if item else uid)
+    deep_link = get_vault_deep_link(uid, server_domain, request.is_folder)
     body: List[Dict[str, Any]] = [
         _note(f"Approved by {request.approver_name}", NOTE_SUCCESS),
         _fields([
@@ -969,8 +982,9 @@ def build_access_granted_content(
             ("Permission", format_permission_name(request.permission or "")),
             ("Expires", _expiry_for_reader(request, timezone_name)),
         ]),
-        _message(f"Open in Vault: {_link(get_vault_deep_link(uid, server_domain, request.is_folder))}"),
     ]
+    if deep_link:
+        body.append(_message(f"Open in Vault: {_link(deep_link)}"))
     self_destruct = self_destruct_for(request, item)
     if self_destruct:
         body.append(_note(f"Self-destruct record: it will automatically delete from the vault after "
@@ -987,7 +1001,7 @@ def build_share_link_content(request: AccessRequest, share_url: str,
         "body": [
             _fields([
                 ("Request ID", request.approval_id),
-                ("Record", item.title if item else request.identifier),
+                ("Record", sanitize_hyperlinks(item.title if item else request.identifier)),
                 ("Permission", format_permission_name(request.permission or "")),
                 ("Expires", _expiry_for_reader(request, timezone_name)),
             ]),
@@ -1167,7 +1181,7 @@ def build_create_secret_form(folder_uid: str, folder_name: str, is_nsf: bool,
     prefill = prefill or {}
     find = find.strip()
     items: List[Dict[str, Any]] = [
-        _message(f"*Creating record in:* {folder_name} "
+        _message(f"*Creating record in:* {safe_path(folder_name)} "
                  f"({'Nested Share Folder' if is_nsf else 'Shared Folder'})"),
     ]
     ordered = sorted(((sf, _subfolder_path(sf["path"], folder_name)) for sf in subfolders
@@ -1246,7 +1260,7 @@ def build_create_secret_result(title: str, record_uid: str, folder_path: str,
         "body": [_section(COLOR_APPROVED, [
             _note("Record Created Successfully!", NOTE_SUCCESS),
             _fields([("Title", sanitize_hyperlinks(title)), ("Record UID", record_uid),
-                     ("Folder", folder_path)], wide=("Folder",)),
+                     ("Folder", safe_path(folder_path))], wide=("Folder",)),
             _message("The record has been created in the Keeper vault."),
         ])],
     }
@@ -1258,7 +1272,7 @@ def build_create_secret_notification(user_name: str, record_uid: str, title: str
         "head": _head("New Secret Record Created"),
         "body": [_section(COLOR_NEUTRAL, [_fields([
             ("User", user_name), ("Record UID", record_uid),
-            ("Title", sanitize_hyperlinks(title)), ("Folder", folder_path),
+            ("Title", sanitize_hyperlinks(title)), ("Folder", safe_path(folder_path)),
         ])], footer=f"Created via /keeper create-secret • {now_display()}")],
     }
 
