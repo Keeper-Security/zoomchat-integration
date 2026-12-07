@@ -243,7 +243,9 @@ class KeeperZoomApp:
         else:
             logger.info("PEDM polling is disabled (set pedm.enabled: true in the config to enable)")
         if self.config.device_approval.enabled:
-            self.device_poller.start()
+            # Half an interval after the PEDM poller, so their Commander commands don't queue up together
+            self.device_poller.start(
+                initial_delay=self.device_poller.interval / 2 if self.config.pedm.enabled else 0)
         else:
             logger.info("Cloud SSO device approval polling is disabled "
                         "(set device_approval.enabled: true in the config to enable)")

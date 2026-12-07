@@ -1461,11 +1461,11 @@ class KeeperClient:
         return None
 
     def approve_device(self, device_id: str) -> Dict[str, Any]:
-        """``device-approve --approve <device_id>``, then confirm the device is no longer waiting."""
+        """``device-approve --reload --approve <device_id>``, then confirm the device is no longer waiting."""
         return self._device_action(device_id, "approve")
 
     def deny_device(self, device_id: str) -> Dict[str, Any]:
-        """``device-approve --deny <device_id>``, then confirm the device is no longer waiting."""
+        """``device-approve --reload --deny <device_id>``, then confirm the device is no longer waiting."""
         return self._device_action(device_id, "deny")
 
     def _device_action(self, device_id: str, action: str) -> Dict[str, Any]:
@@ -1476,7 +1476,9 @@ class KeeperClient:
         if not self._DEVICE_ID.match(device_id or ''):
             return {'success': False, 'error': f"Invalid device ID: {device_id}"}
         logger.info(f"Device {action}: {device_id}")
-        result_data, err = self._submit_and_poll(f"device-approve --{action} {device_id}", max_wait=30)
+        # --reload: Commander otherwise acts on its cached list of waiting devices, and would approve
+        # or deny again a device that was already handled elsewhere since the last reload
+        result_data, err = self._submit_and_poll(f"device-approve --reload --{action} {device_id}", max_wait=45)
         if err:
             return err
         if result_data.get('status') != 'success':

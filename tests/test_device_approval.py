@@ -154,38 +154,38 @@ LIST = "device-approve --reload --format=json"
 
 
 def test_list(make_client):  # noqa: F811
-    client = make_client(results={"device-approve --reload": {"status": "success", "data": [DEVICE]}})
+    client = make_client(results={"device-approve --reload --format": {"status": "success", "data": [DEVICE]}})
     assert client.get_pending_device_approvals() == [DEVICE]
     assert client.session.commands == [LIST]
 
 
 def test_list_with_nothing_pending(make_client):  # noqa: F811
     """device-approve only logs "There are no pending devices"; Service Mode reports that as invalid JSON."""
-    client = make_client(results={"device-approve --reload": {
+    client = make_client(results={"device-approve --reload --format": {
         "status": "error", "command": "device-approve --reload", "data": None, "error": "Invalid JSON response"}})
     assert client.get_pending_device_approvals() == []
 
 
 def test_list_failure_is_not_treated_as_empty(make_client):  # noqa: F811
-    client = make_client(results={"device-approve --reload": {"status": "error", "error": "Not an admin"}})
+    client = make_client(results={"device-approve --reload --format": {"status": "error", "error": "Not an admin"}})
     assert client.get_pending_device_approvals() is None
     assert make_client(submit_status=403).get_pending_device_approvals() is None
 
 
 def test_approve_confirms_device_is_gone(make_client):  # noqa: F811
     client = make_client(results={
-        "device-approve --approve": {"status": "success", "message": "Command executed successfully but produced no output"},
-        "device-approve --reload": {"status": "success", "data": [OTHER]},
+        "device-approve --reload --approve": {"status": "success", "message": "Command executed successfully but produced no output"},
+        "device-approve --reload --format": {"status": "success", "data": [OTHER]},
     })
     assert client.approve_device(DEVICE_ID) == {"success": True}
-    assert client.session.commands == [f"device-approve --approve {DEVICE_ID}", LIST]
+    assert client.session.commands == [f"device-approve --reload --approve {DEVICE_ID}", LIST]
 
 
 def test_silent_skip_is_reported_as_failure(make_client):  # noqa: F811
     """Commander skips a device it can't approve without an error; it is then still pending."""
     client = make_client(results={
-        "device-approve --approve": {"status": "success", "message": "Command executed successfully but produced no output"},
-        "device-approve --reload": {"status": "success", "data": [DEVICE]},
+        "device-approve --reload --approve": {"status": "success", "message": "Command executed successfully but produced no output"},
+        "device-approve --reload --format": {"status": "success", "data": [DEVICE]},
     })
     result = client.approve_device(DEVICE_ID)
     assert result["success"] is False and "still waiting for approval" in result["error"]
@@ -194,14 +194,23 @@ def test_silent_skip_is_reported_as_failure(make_client):  # noqa: F811
 
 def test_already_processed_messages(make_client):  # noqa: F811
     for message in ("There are no pending devices to approve", "No matching devices found"):
-        client = make_client(results={"device-approve --deny": {"status": "success", "message": message}})
+        client = make_client(results={"device-approve --reload --deny": {"status": "success", "message": message}})
         result = client.deny_device(DEVICE_ID)
         assert result["already_processed"] is True, message
-        assert client.session.commands == [f"device-approve --deny {DEVICE_ID}"]
+        assert client.session.commands == [f"device-approve --reload --deny {DEVICE_ID}"]
+
+
+def test_approve_reloads_so_a_device_handled_elsewhere_is_not_approved_again(make_client):  # noqa: F811
+    """Approved in the Admin Console after the last poll: the reload no longer lists it."""
+    client = make_client(results={"device-approve --reload --approve": {
+        "status": "success", "message": "There are no pending devices to approve"}})
+    result = client.approve_device(DEVICE_ID)
+    assert result["success"] is False and result["already_processed"] is True
+    assert client.session.commands == [f"device-approve --reload --approve {DEVICE_ID}"]  # no second check needed
 
 
 def test_cannot_approve_message(make_client):  # noqa: F811
-    client = make_client(results={"device-approve --approve": {
+    client = make_client(results={"device-approve --reload --approve": {
         "status": "success",
         "message": 'User(s) "jane@example.com" have no accepted account transfers or did not share encryption key'}})
     result = client.approve_device(DEVICE_ID)
@@ -217,3 +226,59 @@ def test_invalid_device_id_not_sent(make_client):  # noqa: F811
 def test_device_config_defaults(env):
     assert env.app.config.device_approval.enabled is False
     assert env.app.config.device_approval.polling_interval_in_sec == 120
+
+
+# ----------------------------------------------------------------------
+# Start offset from the PEDM poller
+# ----------------------------------------------------------------------
+
+def test_first_poll_waits_for_initial_delay(env, monkeypatch):
+    poller = _poller(env)
+    waits, polls = [], []
+
+    def wait(seconds):
+        waits.append(seconds)
+        poller._stop.set()  # stop after the first wait
+        return True
+
+    monkeypatch.setattr(poller._stop, "wait", wait)
+    monkeypatch.setattr(poller, "poll_once", lambda: polls.append(1) or True)
+    poller._poll_loop(initial_delay=60)
+    assert waits == [60] and polls == []  # stopped during the delay: no poll
+
+
+def test_poll_after_initial_delay(env, monkeypatch):
+    poller = _poller(env)
+    waits, polls = [], []
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) > 1:
+            poller._stop.set()
+        return False
+
+    monkeypatch.setattr(poller._stop, "wait", wait)
+    monkeypatch.setattr(poller, "poll_once", lambda: polls.append(1) or True)
+    poller._poll_loop(initial_delay=60)
+    assert waits == [60, 120] and polls == [1]
+
+
+def _start_app(env, monkeypatch, pedm, device):
+    env.app.config._data["pedm"] = {"enabled": pedm}
+    env.app.config._data["device_approval"] = {"enabled": device}
+    started = {}
+    monkeypatch.setattr(env.app.pedm_poller, "start", lambda initial_delay=0: started.update(pedm=initial_delay))
+    monkeypatch.setattr(env.app.device_poller, "start", lambda initial_delay=0: started.update(device=initial_delay))
+    monkeypatch.setattr("waitress.serve", lambda *a, **k: None)
+    monkeypatch.setattr(env.app.pedm_poller, "stop", lambda: None)
+    monkeypatch.setattr(env.app.device_poller, "stop", lambda: None)
+    env.app.start()
+    return started
+
+
+def test_device_poller_starts_half_an_interval_after_pedm(env, monkeypatch):
+    assert _start_app(env, monkeypatch, pedm=True, device=True) == {"pedm": 0, "device": 60}
+
+
+def test_device_poller_starts_at_once_without_pedm(env, monkeypatch):
+    assert _start_app(env, monkeypatch, pedm=False, device=True) == {"device": 0}

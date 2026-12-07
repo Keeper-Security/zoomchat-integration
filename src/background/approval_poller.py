@@ -82,16 +82,20 @@ class ApprovalPoller:
     def running(self) -> bool:
         return bool(self.thread and self.thread.is_alive())
 
-    def start(self):
-        """Start the background polling thread."""
+    def start(self, initial_delay: float = 0):
+        """
+        Start the background polling thread. ``initial_delay`` postpones the first poll, so two
+        pollers don't send their Commander commands at the same moment (Service Mode runs one at a time).
+        """
         if self.running:
             logger.warning(f"{self.name} poller already running")
             return
         self._stop.clear()
         thread_name = f"{self.name.lower().replace(' ', '-')}-poller"
-        self.thread = threading.Thread(target=self._poll_loop, name=thread_name, daemon=True)
+        self.thread = threading.Thread(target=self._poll_loop, args=(initial_delay,), name=thread_name, daemon=True)
         self.thread.start()
-        logger.info(f"{self.name} poller started (interval: {self.interval}s)")
+        first = f", first poll in {initial_delay:.0f}s" if initial_delay else ""
+        logger.info(f"{self.name} poller started (interval: {self.interval}s{first})")
 
     def stop(self):
         """Stop the background polling thread."""
@@ -107,8 +111,10 @@ class ApprovalPoller:
             return self.interval
         return min(self.interval * 2 ** min(failures - 1, 10), max(self.interval, MAX_BACKOFF_SECONDS))
 
-    def _poll_loop(self):
+    def _poll_loop(self, initial_delay: float = 0):
         failures = 0
+        if initial_delay and self._stop.wait(initial_delay):
+            return  # stopped before the first poll
         while not self._stop.is_set():
             try:
                 ok = self.poll_once()

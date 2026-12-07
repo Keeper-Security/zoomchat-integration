@@ -3,7 +3,7 @@
 Keeper Security chatbot for Zoom Team Chat.
 This version implements **`/keeper request-record`**, **`/keeper request-folder`**, **`/keeper one-time-share`**,
 **`/keeper create-secret`**, **`/keeper help`**, **PEDM approval cards** and **Cloud SSO device approval cards**,
-as an **admin-managed** Zoom app (production, per the SOW); a **user-managed** app works for single-user development. The remaining SOW command,
+as an **admin-managed** Zoom app (recommended, per the SOW); a **user-managed** app works for single-user testing. The remaining SOW command,
 `request-pamworkflow`, replies "not available yet"; unknown sub-commands show help.
 
 Configuration (Zoom credentials, Commander Service Mode URL and API key) comes from **Keeper Secrets Manager**
@@ -131,13 +131,14 @@ stored OAuth token gives the account ID and user JID), because no Zoom event tri
 ### Cloud SSO device approvals
 
 With `device_approval.enabled: true` the app polls `device-approve --reload --format=json` every
-`device_approval.polling_interval_in_sec` (default 120) and works like the PEDM cards above
+`device_approval.polling_interval_in_sec` (default 120; when PEDM polling is on too, the first device poll comes half an
+interval after the first PEDM poll, so their Commander commands don't queue up together) and works like the PEDM cards above
 (same storage in `data/device_approvals.json`, clean-up, back-off and outcomes):
 
 1. Each device waiting for admin approval gets a **Cloud SSO Device Approval Request** card: user email,
    device ID, name, type, client version, IP address, location (when Commander has it) and request time (UTC),
    with **Approve Device** / **Deny Device**.
-2. A click runs `device-approve --approve|--deny <device ID>`, then lists the pending devices again to confirm
+2. A click runs `device-approve --reload --approve|--deny <device ID>`, then lists the pending devices again to confirm
    the device is gone. Commander skips a device it can't approve (for example, the user's encryption key isn't
    available to the enterprise) without an error, so a device that is still waiting is shown as *Approval failed*
    with the reason instead of *Approved*.
@@ -205,7 +206,9 @@ Follow [integrationsetup.md](integrationsetup.md), with these values:
 | **Bot Endpoint URL** | `https://<public-host>/zoom/webhook` |
 | Event Subscription | **Off** (all events, including form submits, go to the Bot Endpoint URL) |
 | **OAuth Redirect URL** | `https://<public-host>/zoom/oauth/callback` |
-| App management | **Admin-managed** (production) or **User-managed** (development) |
+| App management | **Admin-managed** (recommended) or **User-managed** (single-user testing) |
+| App status | **Development**, permanently: added with **Local Test → Add App Now**, never submitted for review or published (see [integrationsetup.md](integrationsetup.md#app-status-development-not-production)) |
+| Zoom client | Desktop or mobile app. The web client (app.zoom.us) doesn't show chatbot apps or their slash commands |
 | Scopes | Admin-managed: `imchat:bot`, `user:read:user:admin`. User-managed: `imchat:userapp`, `user:read:user`. No chat message scopes |
 
 After the app is running behind the public URL, add (or re-add) the app from the browser (**Local test → Add app**).

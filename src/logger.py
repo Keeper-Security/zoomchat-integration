@@ -126,7 +126,8 @@ def setup_logger(
 
 # Get project root directory (parent of src/)
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_LOG_FILE = os.path.join(_PROJECT_ROOT, "logs", "keeper_zoom.log")
+# LOG_FILE overrides the path; an empty value turns file logging off (stdout only)
+_LOG_FILE = os.environ.get("LOG_FILE", os.path.join(_PROJECT_ROOT, "logs", "keeper_zoom.log")) or None
 
 _LOG_LEVEL = getattr(logging, os.environ.get("LOG_LEVEL", "DEBUG").upper(), logging.DEBUG)
 

@@ -52,7 +52,8 @@ Key points:
 | Commands | **1 slash command** with sub-commands: `/keeper request-record …` |
 | Bot token | Short-lived (1 hour) token requested with Client ID + Secret (`client_credentials`) |
 | Request verification | **Secret Token**: HMAC-SHA256 `x-zm-signature` header |
-| Distribution | **Private app** created in the customer's Zoom account; never published to the Marketplace |
+| Distribution | **Private app** created in the customer's Zoom account and left in **Development**: added with **Local Test → Add App Now**, never submitted for review or published to the Marketplace (see [App status](#app-status-development-not-production)) |
+| Zoom clients | Zoom **desktop** app (Windows, macOS, Linux) and Zoom **mobile** app (Android, iOS). The Zoom web client (app.zoom.us) doesn't show chatbot apps or their slash commands. |
 
 ---
 
@@ -62,7 +63,8 @@ Key points:
 |---|---|
 | Zoom account | Paid Zoom Workplace account with **Team Chat** enabled |
 | Zoom role | Account **Owner**, **Admin**, or a role with **Zoom for developers** (View + Edit). See Step 1. |
-| Zoom admin | Someone who can change account Chat settings (Step 2). **Admin-managed** app (production): an account admin adds the app (Step 9). **User-managed** app (development): any developer-enabled user can add it. |
+| Zoom admin | Someone who can change account Chat settings (Step 2). **Admin-managed** app (recommended): an account admin adds the app (Step 9). **User-managed** app (single-user testing): any developer-enabled user can add it. |
+| Zoom client | Zoom desktop app (Windows, macOS, Linux) or Zoom mobile app (Android, iOS). Zoom documents chatbot apps and slash commands for these clients only; the web client (app.zoom.us) doesn't show the app or `/keeper`. |
 | Linux VM + Docker | Outbound HTTPS/443 to Zoom and Keeper |
 | Public HTTPS URL | Cloudflare Tunnel (recommended) or ngrok, pointing to the Zoom app container. TLS 1.2+. |
 | Keeper Commander | Logged in as the Keeper service account |
@@ -144,7 +146,7 @@ Endpoint paths used by the app:
 1. **App name:** click the pencil icon and rename it to `Keeper Security`.
 2. **Select how the app is managed.** Choose this first: it decides which scopes Zoom offers in Step 8.
 
-   | | **Admin-managed** (production) | **User-managed** (development) |
+   | | **Admin-managed** (recommended) | **User-managed** (single-user testing) |
    |---|---|---|
    | Who adds the app | An account admin, once for the whole account | Each user adds it for themselves |
    | Requester email lookup | Any user in the account (`GET /users/{id}`, scope `user:read:user:admin`) | Only the user who added the app (`GET /users/me`); map everyone else in `zoom.user_emails` |
@@ -159,6 +161,23 @@ Endpoint paths used by the app:
 5. Save.
 
 > Leave the app **private**. Do **not** click *Enable Publishing / Change Now* under **Activation**, and do not submit for review. Private apps can only be used inside your own Zoom account, which is what we want.
+
+### App status: Development, not Production
+
+The app stays in **Development** for its whole life, including production use. The account admin adds it once
+for the whole account through **Local Test → Add App Now** (Step 9).
+
+| | **Development** (use this) | **Production** |
+|---|---|---|
+| Who can add the app | Only your own Zoom account | Any Zoom account, once Zoom approves it |
+| Getting started | Add it the same day (Step 9) | Submit it to Zoom's app review and wait for approval |
+| Zoom review | None | Privacy policy, security questionnaire, demo video and test access for Zoom's reviewers; repeated for every change |
+| Requests reaching your server | Only from your own users | Also from any other account that adds the app; the server would run them against your Commander |
+| Zero knowledge | Everything stays on your infrastructure | Zoom's reviewers need access to a working Keeper environment |
+| Zoom web client | Not supported | Not supported either (Zoom documents chatbots for desktop and mobile only) |
+
+Production only lets *other* Zoom accounts add the app. A self-hosted app needs nothing from it, and moving to
+Production makes the setup larger and less secure.
 
 ---
 
@@ -234,6 +253,7 @@ so the OAuth redirect can store the token.
    - **Admin-managed:** this is the admin's token, used to look up **any** requester's email. If that user later
      loses the admin role, lookups for other users stop working: have a permanent admin add the app.
 3. Open the Zoom desktop client → **Team Chat → Apps**. **Keeper Security** should appear, and the app receives a `bot_installed` event (welcome message).
+   It doesn't appear in the Zoom web client (app.zoom.us); use the desktop or mobile app.
    - Direct link to the bot chat: `https://zoom.us/launch/chat?jid=robot_<BOT_JID>`
 4. Add the app again whenever the scopes change, or the stored token is lost (e.g. `data/` deleted, or a container
    recreated without a data volume).
@@ -392,7 +412,7 @@ Zoom supports creating and updating a General App from a JSON manifest. Use it t
 
 The two manifests differ only in `oauth_information.usage` and `scopes`. Other features stay disabled, as in the template.
 
-**Admin-managed** (production; verified on a live app):
+**Admin-managed** (recommended; verified on a live app):
 
 ```json
 {
@@ -431,7 +451,7 @@ The two manifests differ only in `oauth_information.usage` and `scopes`. Other f
 }
 ```
 
-**User-managed** (single-user development). The `features` section is the same as above; only `oauth_information` changes:
+**User-managed** (single-user testing). The `features` section is the same as above; only `oauth_information` changes:
 
 ```json
 {
@@ -473,6 +493,7 @@ To update an existing app later (e.g. a new sub-command): app → **Basic Inform
 | `/users/me returned HTTP 400 … does not contain scopes:[user:read:user:admin, user:read:user]` | The app's token has no user read scope | Add `user:read:user` (user-managed) or `user:read:user:admin` (admin-managed) in Step 8, then add the app again (Step 9) so a new token is issued |
 | Requester email lookup fails (`Could not resolve email`) | User-managed: the token can only read the user who added the app. Admin-managed: no stored token, or the user who added the app is no longer an admin | User-managed: add the requester's Zoom user ID (from the log) to `zoom.user_emails`. Admin-managed: an account admin adds the app again (Step 9) |
 | Changes not taking effect | Scopes changed without re-authorizing | Re-add the app (Step 9) |
+| App and `/keeper` show in the desktop app but not in the web browser | The Zoom web client (app.zoom.us) doesn't show chatbot apps or their slash commands. Moving the app to Production doesn't change this | Use the Zoom desktop or mobile app |
 
 ---
 
@@ -486,3 +507,5 @@ To update an existing app later (e.g. a new sub-command): app → **Basic Inform
 - Zoom – Send, edit, delete messages: <https://developers.zoom.us/docs/chat/send-edit-and-delete-messages/>
 - Zoom – Add app to channel: <https://developers.zoom.us/docs/chat/tutorial/add-app-to-channel/>
 - Zoom – Private and beta apps: <https://developers.zoom.us/docs/distribute/sharing-private-and-beta-apps/>
+- Zoom Support – Using slash commands in Zoom Chat (desktop app only): <https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0066954>
+- Zoom Support – Installing a Zoom App for Zoom Chat (requirements: desktop and mobile apps)

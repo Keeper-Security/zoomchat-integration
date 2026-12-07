@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("LOG_FILE", "")  # tests don't write into the app's logs/keeper_zoom.log
 
 from src.app import KeeperZoomApp  # noqa: E402
 from src.approval_store import ApprovalStore  # noqa: E402
