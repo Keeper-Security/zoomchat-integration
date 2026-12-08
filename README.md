@@ -3,7 +3,7 @@
 Keeper Security chatbot for Zoom Team Chat.
 This version implements **`/keeper request-record`**, **`/keeper request-folder`**, **`/keeper one-time-share`**,
 **`/keeper create-secret`**, **`/keeper help`**, **PEDM approval cards** and **Cloud SSO device approval cards**,
-as an **admin-managed** Zoom app (recommended, per the SOW); a **user-managed** app works for single-user testing. The remaining SOW command,
+as an **admin-managed** Zoom app. The remaining SOW command,
 `request-pamworkflow`, replies "not available yet"; unknown sub-commands show help.
 
 Configuration (Zoom credentials, Commander Service Mode URL and API key) comes from **Keeper Secrets Manager**
@@ -25,6 +25,9 @@ To create and add the Zoom app itself, see [integrationsetup.md](integrationsetu
 /keeper one-time-share "<record description>" <justification>
 ```
 
+Leave out the UID / description or the justification and the bot sends a form card to your 1:1 chat with it,
+pre-filled with what you typed. *Submit Request* posts the request; *Cancel* closes the form.
+
 `one-time-share` supports Classic records only (PAM and Nested Share Folder records are
 rejected and left out of search results). The approver picks *View Only* or *Can Edit* and how long the
 link is valid (5 minutes, 10 minutes, 30 minutes, 1 hour, 4 hours, 8 hours, 24 hours,
@@ -38,7 +41,7 @@ stored in `data/approvals.json`.
    *Find shared folder* search box; *Next* loads the subfolders. View-only folders aren't offered.
 2. Choose where to save it (optional subfolder dropdown of one-line paths, with a *Find folder* box; `tree -s -v`),
    then fill in Title (required), Login, Password, Website Address and Notes.
-   A blank password is auto-generated (`password=$GEN`); a typed password passes through Zoom, and the card says so.
+   A blank password is auto-generated (`password=$GEN`) unless **Leave password empty** is checked, which creates the record without one (checked with a typed password keeps the form open with a warning); a typed password passes through Zoom, and the card says so.
 3. `record-add` (Classic) or `nsf-record-add` (Nested Share Folder) creates the record. The user sees the new
    record UID, and a notice (user, title, UID, folder; no secrets) is posted to the approvals channel.
    Card values come from the client, so before each step the folder is checked again against Commander: the shared
@@ -77,7 +80,7 @@ Nothing is stored on the server for this flow, and submitted values are never lo
      duration controls appear.
    - **Create New Record** (record requests by description only): from the results
      or "no results", the approver fills a form on the card: *Permission model* (Nested Share Folder record
-     by default, or Classic record), Title (pre-filled with the search), Login (required), Password (blank = auto-generate),
+     by default, or Classic record), Title (pre-filled with the search), Login (required), Password (blank = auto-generate; **Leave password empty** for none),
      Website Address, Notes, and *Self-destruct* (Classic only). There is no folder choice:
      `record-add` / `nsf-record-add` runs without `--folder`. The card then shows the new record selected,
      ready to approve. A self-destruct record is shared View Only for the self-destruct duration.
@@ -155,8 +158,9 @@ interval after the first PEDM poll, so their Commander commands don't queue up t
 | Events | HTTPS webhook `POST /zoom/webhook`, verified with the Secret Token (`x-zm-signature`, 5-minute replay window) and acknowledged immediately; work runs on a thread pool |
 | Request state | Zoom sends only the clicked value, so requests and approver choices are stored in `data/approvals.json` ([src/approval_store.py](src/approval_store.py)) and survive restarts |
 | Search results | Form card in the channel: editable search box + dropdown of results + submit button (`chat_message.submit` event); Zoom dropdowns can't be filtered by typing |
-| Bare command | Shows usage (chatbots can't open modals) |
-| User email | Email in the event (if any), `zoom.user_emails`, `GET /v2/users/me`, then `GET /v2/users/{id}` with the OAuth token stored at `/zoom/oauth/callback` when the app is added. Admin-managed: the admin's token reads any user (`user:read:user:admin`). User-managed: only the user who added the app, so map others in `zoom.user_emails` |
+| Missing input | `request-record` / `request-folder` / `one-time-share` without a UID / description or justification open a form card in the user's 1:1 chat (chatbots can't open modals). Submit runs the same checks as the command; errors such as *Record Not Found* are shown on the form, keeping what was typed. `/keeper` alone shows help |
+| Commander down | Before `request-record`, `request-folder`, `one-time-share` and `create-secret` (and on the request form's *Submit*), the app checks that Commander Service Mode answers. If it can't be reached (e.g. its container is stopped), the user gets *Keeper service unavailable* and nothing is posted to the approvals channel. `help` still works |
+| User email | Email in the event (if any), `zoom.user_emails`, `GET /v2/users/me`, then `GET /v2/users/{id}` with the OAuth token stored at `/zoom/oauth/callback` when the app is added. The account admin's token reads any user in the account (`user:read:user:admin`) |
 | Private replies | DM from the bot |
 | Times | Expiry times in the requester's DMs (access granted, one-time share link) use the requester's Zoom profile timezone. Everything else, including channel cards, uses the server timezone (UTC in Docker unless `TZ` is set on the container, e.g. `TZ: Asia/Kolkata`) |
 | UID requests for NSF records | Use the NSF roles and `nsf-share-record` |
@@ -206,20 +210,17 @@ Follow [integrationsetup.md](integrationsetup.md), with these values:
 | **Bot Endpoint URL** | `https://<public-host>/zoom/webhook` |
 | Event Subscription | **Off** (all events, including form submits, go to the Bot Endpoint URL) |
 | **OAuth Redirect URL** | `https://<public-host>/zoom/oauth/callback` |
-| App management | **Admin-managed** (recommended) or **User-managed** (single-user testing) |
-| App status | **Development**, permanently: added with **Local Test → Add App Now**, never submitted for review or published (see [integrationsetup.md](integrationsetup.md#app-status-development-not-production)) |
+| App management | **Admin-managed** |
+| App status | **Development**, permanently: added with **Local Test → Add App Now**, never submitted for review or published |
 | Zoom client | Desktop or mobile app. The web client (app.zoom.us) doesn't show chatbot apps or their slash commands |
-| Scopes | Admin-managed: `imchat:bot`, `user:read:user:admin`. User-managed: `imchat:userapp`, `user:read:user`. No chat message scopes |
+| Scopes | `imchat:bot`, `user:read:user:admin`. No chat message scopes |
 
 After the app is running behind the public URL, add (or re-add) the app from the browser (**Local test → Add app**).
 Zoom redirects to `/zoom/oauth/callback`, which stores the token in `data/zoom_oauth_token.json`, and the token
 is refreshed automatically.
 
-- **Admin-managed:** an account admin adds the app once for the account. Their token resolves the email of
-  **any** requester. If that user loses the admin role, add the app again as a permanent admin.
-- **User-managed:** the token resolves only the email of the user who added the app. Every other requester must
-  be mapped in `zoom.user_emails` (their Zoom user ID is logged as `... by <name> (<user id>) -> ...`), otherwise
-  Approve fails with *"Could not resolve the requester's Zoom email"*.
+An account admin adds the app once for the whole account. Their token resolves the email of **any** requester.
+If that user loses the admin role, add the app again as a permanent admin.
 
 Add the app to the approvals channel and use the channel's JID for `zoom.approvals_channel_jid`. A channel
 link `https://<host>/launch/chat/v2/<base64>` decodes to `{"sid":"<channel JID>"}`.

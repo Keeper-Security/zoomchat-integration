@@ -10,6 +10,22 @@ from conftest import (
 )
 
 
+def _form_inputs(card):
+    """``action_id -> value`` of the text inputs on a form card."""
+    items = [i for section in card["body"] for i in section.get("sections", [section])]
+    return {i["action_id"]: i["value"] for i in items if i["type"] == "plain_text_input"}
+
+
+def _form_submit(button, identifier, justification, user=REQUESTER):
+    items = [{"actionItem": {"text": "Submit Request", "value": button}},
+             {"plain_text_input": {"action_id": "rq_identifier", "value": identifier}},
+             {"plain_text_input": {"action_id": "rq_justification", "value": justification}}]
+    return {"event": "chat_message.submit",
+            "payload": {"account_id": "acct-1", "operator_id": user["userId"],
+                        "object": {"bot_msg_id": "msg-9", "to_jid": user["userJid"], "user_jid": user["userJid"],
+                                   "user_name": user["userName"], "submit_items": items}}}
+
+
 def _submit(env, cmd):
     if not cmd.startswith("request-"):
         cmd = f"request-record {cmd}"
@@ -51,10 +67,13 @@ def test_empty_command_shows_usage(env):
     assert "request-record" in card_text(msg) and "request-folder" in card_text(msg)
 
 
-def test_justification_required(env):
+def test_missing_justification_opens_form(env):
     env.post(slash(f"request-record {UID}"))
-    (msg,) = env.zoom.ephemerals_for(REQUESTER["userJid"])
-    assert "Justification is required" in card_text(msg)
+    to_jid, card, _ = env.zoom.sent[-1]
+    assert to_jid == REQUESTER["userJid"]  # in the user's 1:1 chat, not the channel
+    assert card["settings"] == {"form": True} and card["head"]["text"] == "Record Access Request"
+    inputs = _form_inputs(card)
+    assert inputs["rq_identifier"] == UID and inputs["rq_justification"] == ""
 
 
 def test_unknown_uid(env):
@@ -66,10 +85,64 @@ def test_unknown_uid(env):
     assert (note["type"], note["level"], note["text"]) == ("alert", "ERROR", "Record Not Found")
 
 
-def test_missing_justification_is_a_warning(env):
+def test_missing_justification_posts_no_approval_card(env):
     env.post(slash(f"request-record {UID}"))
-    (msg,) = env.zoom.ephemerals_for(REQUESTER["userJid"])
-    assert msg["body"][0]["level"] == "WARN" and msg["body"][0]["text"].startswith("*Warning:* ")
+    assert [to for to, _, _ in env.zoom.sent] == [REQUESTER["userJid"]]
+    assert env.zoom.ephemerals_for(REQUESTER["userJid"]) == []
+
+
+def test_missing_uid_opens_empty_form(env):
+    env.post(slash("request-record"))
+    to_jid, card, _ = env.zoom.sent[-1]
+    assert to_jid == REQUESTER["userJid"]
+    assert _form_inputs(card) == {"rq_identifier": "", "rq_justification": ""}
+    assert "rqsubmit||record" in card_values(card)
+
+
+def test_quoted_description_without_justification_is_prefilled(env):
+    env.post(slash('request-record "prod db"'))
+    assert _form_inputs(env.zoom.sent[-1][1])["rq_identifier"] == "prod db"
+
+
+def test_form_submit_posts_approval_card(env):
+    env.post(slash("request-record"))
+    env.post(_form_submit("rqsubmit||record", UID, "Need it for JIRA-1"))
+    channel, card, _ = env.zoom.sent[-1]
+    assert channel == CHANNEL and any(v.startswith("approve|") for v in card_values(card))
+    assert "Need it for JIRA-1" in card_text(card)
+    # The form is replaced with the confirmation; no extra DM
+    assert "Request Submitted" in env.zoom.last_card()["head"]["text"]
+    assert env.zoom.ephemerals_for(REQUESTER["userJid"]) == []
+
+
+def test_form_submit_accepts_quoted_description(env):
+    env.post(_form_submit("rqsubmit||record", '"prod db"', "migration"))
+    channel, card, _ = env.zoom.sent[-1]
+    assert channel == CHANNEL
+    assert env.store.get(next(v for v in card_values(card) if v.startswith("deny|")).split("|")[1]).identifier == "prod db"
+
+
+def test_form_submit_missing_justification_redraws_form(env):
+    env.post(_form_submit("rqsubmit||record", UID, " "))
+    card = env.zoom.last_card()
+    assert card["settings"] == {"form": True} and "Justification required" in card_text(card)
+    assert _form_inputs(card)["rq_identifier"] == UID  # what was typed is kept
+    assert env.zoom.sent == []
+
+
+def test_form_submit_unknown_uid_shows_error_on_form(env):
+    env.post(_form_submit("rqsubmit||record", "ZZZZZZZZZZZZZZZZZZZZZZ", "need it"))
+    card = env.zoom.last_card()
+    assert card["settings"] == {"form": True} and "Record Not Found" in card_text(card)
+    assert _form_inputs(card) == {"rq_identifier": "ZZZZZZZZZZZZZZZZZZZZZZ", "rq_justification": "need it"}
+    assert env.zoom.sent == []
+
+
+def test_form_cancel(env):
+    env.post(slash("request-record"))
+    env.post(click("rqcancel||record", user=REQUESTER))
+    card = env.zoom.last_card()
+    assert "Request cancelled" in card_text(card) and card["head"]["text"] == "Record Access Request"
 
 
 def test_parse_command_text():
@@ -367,3 +440,45 @@ def test_dropdown_capped_at_20_with_real_total(env):
     note = next(i for s in card["body"] for i in s.get("sections", []) if i["type"] == "alert")
     assert (note["level"], note["text"]) == (
         "INFO", '157 record(s) match "bulk"; showing the first 20. Change the search to narrow it down.')
+
+
+# ----------------------------------------------------------------------
+# Commander Service Mode down (e.g. its container is stopped)
+# ----------------------------------------------------------------------
+
+def test_commander_down_reports_error_for_request(env):
+    env.keeper.reachable = False
+    env.post(slash(f"request-record {UID} need it"))
+    (msg,) = env.zoom.ephemerals_for(REQUESTER["userJid"])
+    assert msg["head"]["text"] == "Record Access Request"
+    assert (msg["body"][0]["level"], msg["body"][0]["text"]) == ("ERROR", "Keeper service unavailable")
+    assert [to for to, _, _ in env.zoom.sent] == [REQUESTER["userJid"]]  # no approval card
+
+
+def test_commander_down_reports_error_before_opening_form(env):
+    env.keeper.reachable = False
+    env.post(slash("request-folder"))
+    (msg,) = env.zoom.ephemerals_for(REQUESTER["userJid"])
+    assert "Keeper service unavailable" in card_text(msg) and "settings" not in msg
+
+
+def test_commander_down_reports_error_for_create_secret(env):
+    env.keeper.reachable = False
+    env.post(slash("create-secret"))
+    (msg,) = env.zoom.ephemerals_for(REQUESTER["userJid"])
+    assert msg["head"]["text"] == "Create Secret" and "Keeper service unavailable" in card_text(msg)
+
+
+def test_commander_down_shown_on_request_form(env):
+    env.keeper.reachable = False
+    env.post(_form_submit("rqsubmit||record", UID, "need it"))
+    card = env.zoom.last_card()
+    assert card["settings"] == {"form": True} and "Keeper service unavailable" in card_text(card)
+    assert _form_inputs(card) == {"rq_identifier": UID, "rq_justification": "need it"}
+    assert env.zoom.sent == []
+
+
+def test_help_works_while_commander_down(env):
+    env.keeper.reachable = False
+    env.post(slash("help"))
+    assert "request-record" in card_text(env.zoom.ephemerals_for(REQUESTER["userJid"])[-1])

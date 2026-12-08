@@ -21,7 +21,7 @@ def _open_form(env, aid):
     return env.zoom.last_card()
 
 
-def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROVER):
+def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROVER, empty_password=False):
     """The permission model is set with its button first; the submit carries the self-destruct dropdown."""
     if model == "classic":
         env.post(click(f"nrvault|{aid}|classic", user=user))
@@ -29,6 +29,8 @@ def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROV
     items = [{"actionItem": {"text": "Create Record", "value": f"newrecsub|{aid}|"}}]
     if model == "classic":
         items.append({"selectedItems": [{"text": self_destruct, "value": f"nrsd|{aid}|{self_destruct}"}]})
+    if empty_password:
+        items.append({"checkboxes": [{"text": "Leave password empty", "value": "nopw||", "action_id": "nopw"}]})
     items += [{"plain_text_input": {"action_id": k, "value": v}} for k, v in fields.items()]
     env.post({"event": "chat_message.submit",
               "payload": {"account_id": "acct-1", "operator_id": user["userId"],
@@ -140,6 +142,20 @@ def test_commander_error_shown_on_form(env):
     assert "Could not create record" in card_text(card) and "boom" in card_text(card)
     assert "pw" not in [i.get("value") for s in card["body"] for i in s.get("sections", [])]
     assert env.store.get(aid).creating_record is True
+
+
+def test_leave_password_empty(env):
+    aid = _request(env)
+    form = _open_form(env, aid)
+    assert any(i["type"] == "checkboxes" for s in form["body"] for i in s.get("sections", []))
+
+    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": "pw"}, empty_password=True)
+    assert "uncheck Leave password empty" in card_text(env.zoom.last_card())
+    assert env.keeper.created == []
+
+    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": ""}, empty_password=True)
+    (created,) = env.keeper.created
+    assert created["password"] is None and created["generate_password"] is False
 
 
 def test_requester_cannot_create_record(env):

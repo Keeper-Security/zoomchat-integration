@@ -25,11 +25,11 @@ from ..logger import logger
 from ..models import KeeperRecord
 from ..utils import URL_SCHEME_WARNING, clean_field, is_safe_web_url, policy_message
 from ..views import (
-    SELECT_SELF_DESTRUCT, SELF_DESTRUCT_DURATIONS,
+    EMPTY_PASSWORD, SELECT_SELF_DESTRUCT, SELF_DESTRUCT_DURATIONS,
     build_searching_card, can_create_record, decode_value, select_item, update_approval_card,
 )
 from .approvals import InteractionContext, _check_pending, _is_self_approval, _safe_update_card
-from .forms import submitted_values, wants_generated_password
+from .forms import password_choice, password_mode, submitted_values
 
 
 def _set_form(payload: Dict[str, Any], approval_id: str, show: bool, zoom_client, config, store):
@@ -85,7 +85,7 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
                                 zoom_client, config, keeper_client, store):
     """"Create Record" submit on the approval card form."""
     ctx = InteractionContext(ctx_payload, config)
-    inputs = submitted_values(items, (SELECT_SELF_DESTRUCT,))
+    inputs = submitted_values(items, (SELECT_SELF_DESTRUCT, EMPTY_PASSWORD))
     title = clean_field(inputs.get("nr_title", ""))
     login = clean_field(inputs.get("nr_login", ""))
     password = inputs.get("nr_password", "").strip()
@@ -117,8 +117,11 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
         if not is_safe_web_url(url):
             _show_form_error(request, URL_SCHEME_WARNING, prefill, store, zoom_client)
             return
+        password, generate_password, password_error = password_choice(password, EMPTY_PASSWORD in inputs)
+        if password_error:
+            _show_form_error(request, password_error, prefill, store, zoom_client)
+            return
 
-        generate_password = wants_generated_password(password)
         try:
             zoom_client.edit_message(
                 message_id=request.message_id, to_jid=request.channel_jid,
@@ -130,10 +133,11 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
 
         logger.info(
             f"Creating {'Nested Share Folder' if is_nsf else 'Classic'} record '{title}' for requester "
-            f"{request.requester_id} ({approval_id})" + (" with self-destruct" if self_destruct else "")
+            f"{request.requester_id} ({approval_id}), password: {password_mode(password, generate_password)}"
+            + (" with self-destruct" if self_destruct else "")
         )
         result = keeper_client.create_record(
-            title=title, is_nsf=is_nsf, login=login, password=None if generate_password else password,
+            title=title, is_nsf=is_nsf, login=login, password=password,
             url=url or None, notes=notes or None, generate_password=generate_password,
             self_destruct=self_destruct,
         )

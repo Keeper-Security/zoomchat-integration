@@ -15,9 +15,9 @@ Zoom Team Chat API client.
 
 - Chatbot token: ``client_credentials`` grant, valid 1 hour, cached.
 - Messages: ``POST/PUT /v2/im/chat/messages``.
-- User email lookup (user-managed app): ``GET /v2/users/me`` with the OAuth
-  token stored when the user adds the app (``/zoom/oauth/callback``). That
-  token can only read its owner, so other users need ``zoom.user_emails``.
+- User email lookup: ``GET /v2/users/{id}`` with the OAuth token stored when
+  the account admin adds the app (``/zoom/oauth/callback``, scope
+  ``user:read:user:admin``), so any user in the account can be resolved.
 """
 
 import base64
@@ -347,9 +347,9 @@ class ZoomClient:
                 logger.warning(f"User lookup with {kind} token failed: {e}")
 
         logger.warning(
-            f"Could not resolve email for Zoom user {user_id}. A user-managed app can only "
-            f"look up the user who added it; map other users in zoom.user_emails "
-            f"(\"{user_id}\": \"<keeper email>\")."
+            f"Could not resolve email for Zoom user {user_id}. Check that an account admin "
+            f"added the app (scope user:read:user:admin) and is still an admin, or map the "
+            f"user in zoom.user_emails (\"{user_id}\": \"<keeper email>\")."
         )
         return None
 
@@ -464,5 +464,5 @@ class ZoomClient:
         content: Dict[str, Any],
         account_id: str,
     ) -> bool:
-        """Reply only to ``user_jid`` by DM (user-managed apps can't send ``visible_to_user``)."""
+        """Reply only to ``user_jid`` by DM from the bot."""
         return self.send_dm(user_jid, content, account_id=account_id)

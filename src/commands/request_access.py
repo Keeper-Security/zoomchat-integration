@@ -12,7 +12,7 @@
 
 """Handlers for ``/keeper request-record``, ``request-folder`` and ``one-time-share``."""
 
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List
 
 from ..keeper_client import KeeperClient
 from ..models import AccessRequest, RequestType
@@ -23,9 +23,10 @@ from ..utils import (
     resolve_approval_channel, format_timestamp,
 )
 from ..views import (
-    build_request_submitted_content, build_usage_content, post_approval_request,
-    APP_NAME, NOTE_WARN, notice_content, select_item,
+    build_request_form, build_request_submitted_content, build_service_unavailable_content, decode_value, post_approval_request, text_content,
+    APP_NAME, NOTE_WARN, REQUEST_FORM_TITLES, RQ_IDENTIFIER, RQ_JUSTIFICATION, notice_content, select_item,
 )
+from ..handlers.forms import submitted_values
 from ..logger import logger
 
 
@@ -99,51 +100,137 @@ def _lookup_folder(identifier: str, keeper_client, respond: Callable):
     return folder
 
 
+LOOKUPS = {
+    RequestType.RECORD: _lookup_record,
+    RequestType.FOLDER: _lookup_folder,
+    RequestType.ONE_TIME_SHARE: _lookup_one_time_share_record,
+}
+
+
+def _subcommand(request_type: RequestType) -> str:
+    if request_type == RequestType.ONE_TIME_SHARE:
+        return "one-time-share"
+    return f"request-{'folder' if request_type == RequestType.FOLDER else 'record'}"
+
+
+def _open_request_form(user_jid: str, account_id: str, request_type: RequestType, zoom_client,
+                       identifier: str = "", justification: str = ""):
+    """Ask for the missing UID / description or justification with a form in the user's 1:1 chat."""
+    try:
+        zoom_client.send_message(to_jid=user_jid, content=build_request_form(request_type, identifier, justification),
+                                 user_jid=user_jid, account_id=account_id)
+    except Exception as e:
+        logger.error(f"Failed to open {_subcommand(request_type)} form: {e}")
+
+
 def handle_access_request(payload: Dict[str, Any], text: str, request_type: RequestType,
                           zoom_client, config, keeper_client, store):
     """
-    Validate ``[record|folder] [reason]``, look up a UID, and post the
-    approval card. ``payload`` is Zoom's ``bot_notification`` payload; ``text``
-    is the command text after the sub-command.
+    ``/keeper <sub-command> [record|folder] [reason]``: submit the request, or open the
+    request form when the UID / description or the justification is missing.
+    ``payload`` is Zoom's ``bot_notification`` payload; ``text`` is the command text
+    after the sub-command.
+    """
+    user_jid = payload.get("userJid", "")
+    account_id = payload.get("accountId", "")
+    title = REQUEST_FORM_TITLES[request_type]
+
+    def respond(content):
+        # Replies about this request are titled after it instead of the generic app name
+        if content.get("head", {}).get("text") == APP_NAME:
+            content["head"]["text"] = title
+        zoom_client.send_ephemeral(user_jid=user_jid, content=content, account_id=account_id)
+
+    identifier, justification = parse_command_text(text)
+    if not identifier or not justification:
+        logger.info(f"Opening {_subcommand(request_type)} form for {payload.get('userName') or user_jid}: "
+                    f"{'justification' if identifier else 'UID or description'} missing")
+        _open_request_form(user_jid, account_id, request_type, zoom_client, identifier, justification)
+        return
+
+    submit_access_request(payload, identifier, justification, request_type,
+                          zoom_client, config, keeper_client, store, respond, respond)
+
+
+def handle_request_form_submit(button_value: str, items: List[Dict[str, Any]], payload: Dict[str, Any],
+                               zoom_client, config, keeper_client, store):
+    """``chat_message.submit`` from the request form: submit, or redraw the form with the reason."""
+    obj = payload.get("object") or {}
+    user_jid = obj.get("user_jid", "")
+    account_id = payload.get("account_id", "")
+    message_id = obj.get("bot_msg_id", "")
+    try:
+        request_type = RequestType(decode_value(button_value)[2])
+    except ValueError:
+        logger.warning(f"Request form submit with unknown request type: {button_value!r}")
+        return
+    inputs = submitted_values(items)
+    # Quotes around a description (as typed in the command) and markdown markers are dropped
+    identifier = inputs.get(RQ_IDENTIFIER, "").strip().strip("\"'“”‘’*_~`").strip()
+    justification = inputs.get(RQ_JUSTIFICATION, "").strip()
+
+    def edit(content):
+        try:
+            zoom_client.edit_message(message_id=message_id, to_jid=user_jid, content=content,
+                                     user_jid=user_jid, account_id=account_id)
+        except Exception as e:
+            logger.error(f"Failed to update {_subcommand(request_type)} form: {e}")
+
+    def redraw(content):
+        """The form again with the error reply's text, keeping what the user typed."""
+        edit(build_request_form(request_type, identifier, justification, notice=content.get("body")))
+
+    noun = "folder" if request_type == RequestType.FOLDER else "record"
+    missing = [label for label, value in ((f"{noun.capitalize()} UID or description", identifier),
+                                          ("Justification", justification)) if not value]
+    if missing:
+        edit(build_request_form(request_type, identifier, justification,
+                                notice=f"{' and '.join(missing)} required. Fill in and click Submit Request again."))
+        return
+
+    if not keeper_client.is_reachable():
+        redraw(build_service_unavailable_content())
+        return
+
+    request_payload = {
+        "userId": payload.get("operator_id", ""),
+        "userJid": user_jid,
+        "userName": obj.get("user_name") or user_jid,
+        "accountId": account_id,
+    }
+    submit_access_request(request_payload, identifier, justification, request_type,
+                          zoom_client, config, keeper_client, store, redraw, edit)
+
+
+def cancel_request_form(payload: Dict[str, Any], zoom_client):
+    """Cancel button (``interactive_message_actions``) on the request form."""
+    value = (payload.get("actionItem") or {}).get("value", "")
+    try:
+        title = REQUEST_FORM_TITLES[RequestType(decode_value(value)[2])]
+    except ValueError:
+        title = APP_NAME
+    user_jid = payload.get("userJid", "")
+    try:
+        zoom_client.edit_message(message_id=payload.get("messageId", ""), to_jid=user_jid,
+                                 content=text_content("Request cancelled.", title=title),
+                                 user_jid=user_jid, account_id=payload.get("accountId", ""))
+    except Exception as e:
+        logger.error(f"Failed to close request form: {e}")
+
+
+def submit_access_request(payload: Dict[str, Any], identifier: str, justification: str,
+                          request_type: RequestType, zoom_client, config, keeper_client, store,
+                          respond: Callable, on_submitted: Callable):
+    """
+    Validate the UID / description and justification, look up a UID, and post the
+    approval card. ``respond`` gets an error reply; ``on_submitted`` the confirmation.
     """
     user_id = payload.get("userId", "")
     user_jid = payload.get("userJid", "")
     user_name = payload.get("userName") or user_id
     account_id = payload.get("accountId", "")
-    is_folder = request_type == RequestType.FOLDER
-    noun = "folder" if is_folder else "record"
-    subcommand = "one-time-share" if request_type == RequestType.ONE_TIME_SHARE else f"request-{noun}"
-    lookup = {
-        RequestType.RECORD: _lookup_record,
-        RequestType.FOLDER: _lookup_folder,
-        RequestType.ONE_TIME_SHARE: _lookup_one_time_share_record,
-    }[request_type]
-
-    request_title = {
-        RequestType.RECORD: "Record Access Request",
-        RequestType.FOLDER: "Folder Access Request",
-        RequestType.ONE_TIME_SHARE: "One-Time Share Request",
-    }[request_type]
-
-    def respond(content):
-        # Replies about this request are titled after it instead of the generic app name
-        if content.get("head", {}).get("text") == APP_NAME:
-            content["head"]["text"] = request_title
-        zoom_client.send_ephemeral(user_jid=user_jid, content=content, account_id=account_id)
-
-    identifier, justification = parse_command_text(text)
-
-    if not identifier:
-        respond(build_usage_content(f"Please provide a {noun} UID or description."))
-        return
-
-    if not justification:
-        respond(notice_content(
-            f"Justification is required.\n\n"
-            f"*Usage:* `/keeper {subcommand} \"{identifier}\" Justification message or ticket number`",
-            NOTE_WARN,
-        ))
-        return
+    noun = "folder" if request_type == RequestType.FOLDER else "record"
+    lookup = LOOKUPS[request_type]
 
     identifier, id_valid, id_error = sanitize_user_input(identifier, MAX_IDENTIFIER_LENGTH)
     if not id_valid:
@@ -156,8 +243,9 @@ def handle_access_request(payload: Dict[str, Any], text: str, request_type: Requ
         return
 
     if not identifier or not justification:
-        respond(build_usage_content(
-            f"{noun.capitalize()} and justification can't be empty after removing special characters."
+        respond(notice_content(
+            f"{noun.capitalize()} and justification can't be empty after removing special characters.",
+            NOTE_WARN,
         ))
         return
 
@@ -204,7 +292,7 @@ def handle_access_request(payload: Dict[str, Any], text: str, request_type: Requ
             f"{'UID' if is_uid else 'description'} '{identifier}' by {user_name} ({user_id}) "
             f"-> {approvals_channel}"
         )
-        respond(build_request_submitted_content(request))
+        on_submitted(build_request_submitted_content(request))
     except Exception as e:
         logger.error(f"Error posting approval request: {e}")
         respond(notice_content(

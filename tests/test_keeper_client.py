@@ -191,3 +191,16 @@ def test_share_report_reused_until_sync(make_client):
     kc.sync_down()  # Re-Sync Vault: sharing may have changed
     kc.get_user_shared_folders("a@b.com")
     assert sum(c.startswith("share-report") for c in kc.session.commands) == 2
+
+
+def test_is_reachable_only_false_when_service_mode_cannot_be_reached():
+    import requests
+    from unittest import mock
+    from src.config import KeeperConfig
+    from src.keeper_client import KeeperClient
+
+    client = KeeperClient(KeeperConfig(service_url="http://localhost:1", api_key="k"), fetch_server_domain=False)
+    with mock.patch.object(client.session, "get", side_effect=requests.ConnectionError("refused")):
+        assert client.is_reachable() is False
+    with mock.patch.object(client.session, "get", return_value=mock.Mock(status_code=401)):
+        assert client.is_reachable() is True  # answered: the next command reports the real error

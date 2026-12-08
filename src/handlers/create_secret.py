@@ -28,12 +28,12 @@ from ..utils import (
 )
 from ..views import (
     CREATE_SECRET_TITLE, CS_BACK, CS_CANCEL, CS_CREATE, CS_FIND, CS_FOLDER, CS_FOLDER_FIND, CS_FOLDER_SYNC,
-    CS_NEXT, CS_SUB_SYNC, CS_SUBFOLDER,
+    CS_NEXT, CS_SUB_SYNC, CS_SUBFOLDER, EMPTY_PASSWORD,
     NOTE_ERROR, NOTE_WARN,
     build_create_secret_folder_card, build_create_secret_form, build_create_secret_notification,
     build_create_secret_result, build_create_secret_status, decode_folder, notice_content, safe_path,
 )
-from .forms import submitted_values, wants_generated_password
+from .forms import password_choice, password_mode, submitted_values
 
 CREATE_SECRET_ACTIONS = (CS_FOLDER_FIND, CS_FOLDER_SYNC, CS_NEXT, CS_FIND, CS_SUB_SYNC, CS_CREATE, CS_BACK,
                          CS_CANCEL)
@@ -152,7 +152,7 @@ def handle_create_secret_submit(button_value: str, items: List[Dict[str, Any]], 
     user_jid = obj.get("user_jid", "")
     message_id = obj.get("bot_msg_id", "")
     account_id = payload.get("account_id", "")
-    inputs = submitted_values(items, (CS_FOLDER, CS_SUBFOLDER))
+    inputs = submitted_values(items, (CS_FOLDER, CS_SUBFOLDER, EMPTY_PASSWORD))
     action = button_value.split("|", 1)[0]
 
     if action in (CS_FOLDER_FIND, CS_FOLDER_SYNC):
@@ -287,6 +287,10 @@ def _create_record(button_value, inputs, payload, user_jid, message_id, account_
     if not is_safe_web_url(url):
         redraw(URL_SCHEME_WARNING)
         return
+    password, generate_password, password_error = password_choice(password, EMPTY_PASSWORD in inputs)
+    if password_error:
+        redraw(password_error)
+        return
 
     target_uid, target_is_nsf = folder_uid, parent_is_nsf
     folder_path = folder_name
@@ -304,18 +308,17 @@ def _create_record(button_value, inputs, payload, user_jid, message_id, account_
                           if sf["uid"] == target_uid), target["name"])
         folder_path = f"{folder_name} / {tree_path}"
 
-    generate_password = wants_generated_password(password)
     _edit(zoom_client, message_id, user_jid, account_id, build_create_secret_status(
         f"*Creating your secret...*\n\n*Title:* {sanitize_hyperlinks(title)}\n"
         f"*Folder:* {safe_path(folder_path)}\n\n"
         f"Please wait, this may take a few seconds."
     ))
     logger.info(f"Create-secret: user {user_jid} creating record '{title}' in folder {target_uid} "
-                f"(is_nsf={target_is_nsf}, auto-generated password: {generate_password})")
+                f"(is_nsf={target_is_nsf}, password: {password_mode(password, generate_password)})")
 
     result = keeper_client.create_record(
         title=title, folder_uid=target_uid, is_nsf=target_is_nsf,
-        login=login or None, password=None if generate_password else password,
+        login=login or None, password=password,
         url=url or None, notes=notes or None, generate_password=generate_password,
     )
 

@@ -81,6 +81,19 @@ class KeeperClient:
         except Exception:
             return False
 
+    def is_reachable(self) -> bool:
+        """
+        False only when Service Mode can't be reached at all (container stopped, connection
+        refused, timeout). Any HTTP answer counts as reachable, so a missing endpoint or an
+        API key problem is still reported by the command that runs next.
+        """
+        try:
+            self.session.get(f'{self.base_url}/queue/status', timeout=5)
+            return True
+        except requests.RequestException as e:
+            logger.error(f"Keeper Commander Service Mode is not reachable at {self.base_url}: {e}")
+            return False
+
     # ------------------------------------------------------------------
     # Async command plumbing
     # ------------------------------------------------------------------

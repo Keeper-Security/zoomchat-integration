@@ -7,7 +7,7 @@
 #   chmod 600 zoom_config.yaml
 
 # ============================================================
-# ZOOM (Marketplace -> Develop -> your General App, admin- or user-managed)
+# ZOOM (Marketplace -> Develop -> your admin-managed General App)
 # ============================================================
 zoom:
   client_id: "YOUR_CLIENT_ID"                   # Basic Information -> App Credentials
@@ -18,9 +18,8 @@ zoom:
   approvals_channel_jid: "xxxxxxxx@conference.xmpp.zoom.us"
   # Must match the OAuth Redirect URL configured on the app
   oauth_redirect_url: "https://<public-host>/zoom/oauth/callback"
-  # Optional: Zoom user ID -> Keeper email. A user-managed app can only look up
-  # the email of the user who added it; map everyone else here. The user ID is
-  # logged on each request: "... by <name> (<user id>) -> ..."
+  # Optional: Zoom user ID -> Keeper email, checked before the Zoom lookup.
+  # The user ID is logged on each request: "... by <name> (<user id>) -> ..."
   # user_emails:
   #   "b_xxxxxxxxxxxxxxxxxxxx": "jane@company.com"
 

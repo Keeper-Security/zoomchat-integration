@@ -37,6 +37,7 @@ from .models import (
     PermissionLevel,
     PERMANENT_ONLY_PERMISSIONS,
     RequestStatus,
+    RequestType,
 )
 from .logger import logger
 from .utils import (
@@ -47,6 +48,8 @@ from .utils import (
     format_local_time,
     sanitize_hyperlinks,
     truncate_text,
+    MAX_IDENTIFIER_LENGTH,
+    MAX_JUSTIFICATION_LENGTH,
 )
 
 # Default Keeper server domain
@@ -586,6 +589,7 @@ def _create_record_form_card(request: AccessRequest, card: Dict[str, Any],
                     value=prefill.get("title", truncate_text(request.current_query, 500))),
         _text_input("nr_login", "Login (required)", "Email or username", value=prefill.get("login", "")),
         _text_input("nr_password", "Password", PASSWORD_PLACEHOLDER),
+        _empty_password_checkbox(),
         _note(PASSWORD_HINT),
         _text_input("nr_url", "Website Address", "https://", value=prefill.get("url", "")),
         _text_input("nr_notes", "Notes", "Optional notes", multiline=True, max_length=2000,
@@ -1069,6 +1073,13 @@ CREATE_SECRET_TITLE = "Create Secret"
 # width, so placeholders stay short enough to show in full.
 PASSWORD_PLACEHOLDER = "Leave blank to auto-generate"
 PASSWORD_HINT = "*Recommended:* auto-generated passwords never pass through Zoom; typed ones do."
+EMPTY_PASSWORD = "nopw"  # checkbox option: create the record without a password
+
+
+def _empty_password_checkbox() -> Dict[str, Any]:
+    """Unchecked, a blank Password is generated; checked, the record has no password."""
+    return {"type": "checkboxes", "action_id": EMPTY_PASSWORD,
+            "options": [{"text": "Leave password empty", "value": encode_value(EMPTY_PASSWORD, "")}]}
 
 
 def encode_folder(action: str, uid: str, is_nsf: bool, name: str = "") -> str:
@@ -1224,6 +1235,7 @@ def build_create_secret_form(folder_uid: str, folder_name: str, is_nsf: bool,
         _text_input("cs_title", "Title (required)", "Record title", value=prefill.get("title", "")),
         _text_input("cs_login", "Login", "Email or username", value=prefill.get("login", "")),
         _text_input("cs_password", "Password", PASSWORD_PLACEHOLDER),
+        _empty_password_checkbox(),
         _note(PASSWORD_HINT),
         _text_input("cs_url", "Website Address", "https://", value=prefill.get("url", "")),
         _text_input("cs_notes", "Notes", "Optional notes", multiline=True, max_length=2000,
@@ -1277,6 +1289,18 @@ def build_create_secret_notification(user_name: str, record_uid: str, title: str
     }
 
 
+SERVICE_UNAVAILABLE = (
+    "*Keeper service unavailable*\n\n"
+    "The Keeper Commander service isn't running or can't be reached, so this command can't be "
+    "processed right now. Please try again later, or contact your Keeper administrator."
+)
+
+
+def build_service_unavailable_content(title: str = APP_NAME) -> Dict[str, Any]:
+    """Reply when Commander Service Mode can't be reached (e.g. its container is stopped)."""
+    return notice_content(SERVICE_UNAVAILABLE, NOTE_ERROR, title)
+
+
 def build_usage_content(error: Optional[str] = None, level: str = "WARN") -> Dict[str, Any]:
     text = (
         "*Commands*\n"
@@ -1292,3 +1316,51 @@ def build_usage_content(error: Optional[str] = None, level: str = "WARN") -> Dic
     if error:
         return {"head": _head(APP_NAME), "body": [_note(error.replace("*", ""), level), _message(text)]}
     return text_content(text)
+
+
+# ----------------------------------------------------------------------
+# Request form (request-record / request-folder / one-time-share without
+# a UID / description or justification): a form card in the user's 1:1 chat
+# ----------------------------------------------------------------------
+
+RQ_SUBMIT = "rqsubmit"   # submit: request form (arg: the RequestType value)
+RQ_CANCEL = "rqcancel"   # button: close the request form
+RQ_IDENTIFIER = "rq_identifier"
+RQ_JUSTIFICATION = "rq_justification"
+
+REQUEST_FORM_TITLES = {
+    RequestType.RECORD: "Record Access Request",
+    RequestType.FOLDER: "Folder Access Request",
+    RequestType.ONE_TIME_SHARE: "One-Time Share Request",
+}
+
+
+def build_request_form(request_type: RequestType, identifier: str = "", justification: str = "",
+                       notice: Optional[Union[str, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+    """
+    Form asking for the missing UID / description and justification. ``identifier`` and
+    ``justification`` keep what the user had given; ``notice`` is a warning text, or the
+    body of an error reply (e.g. *Record Not Found*) shown above the buttons.
+    """
+    noun = "Folder" if request_type == RequestType.FOLDER else "Record"
+    items: List[Dict[str, Any]] = [
+        _message(f"Enter the {noun.lower()} you need and why. An approver reviews the request."),
+        _text_input(RQ_IDENTIFIER, f"{noun} UID or description (required)", f"{noun} UID or title",
+                    value=identifier, max_length=MAX_IDENTIFIER_LENGTH),
+        _text_input(RQ_JUSTIFICATION, "Justification (required)", "Reason or ticket number",
+                    multiline=True, max_length=MAX_JUSTIFICATION_LENGTH, value=justification),
+    ]
+    if isinstance(notice, str):
+        items.append(_input_warning(notice))
+    elif notice:
+        items += notice
+    items.append({"type": "actions", "items": [
+        {"text": "Submit Request", "value": encode_value(RQ_SUBMIT, "", request_type.value),
+         "style": "Primary", "submit": True},
+        {"text": "Cancel", "value": encode_value(RQ_CANCEL, "", request_type.value), "style": "Danger"},
+    ]})
+    return {
+        "settings": {"form": True},
+        "head": _head(REQUEST_FORM_TITLES[request_type]),
+        "body": [_section(COLOR_PENDING, items)],
+    }

@@ -21,7 +21,10 @@ from typing import Any, Dict
 from ..logger import logger
 from ..models import RequestType
 from ..utils import is_channel_jid
-from ..views import NOTE_INFO, NOTE_WARN, build_usage_content, notice_content
+from ..views import (
+    CREATE_SECRET_TITLE, NOTE_INFO, NOTE_WARN, REQUEST_FORM_TITLES,
+    build_service_unavailable_content, build_usage_content, notice_content,
+)
 from ..handlers.create_secret import handle_create_secret_command
 from .request_access import handle_access_request
 
@@ -61,6 +64,16 @@ def handle_command(payload: Dict[str, Any], zoom_client, config, keeper_client, 
             hint = ("Run this command inside the approvals channel (with the app added to it) "
                     "to see that channel's JID.")
         respond(notice_content(f"*Keeper app setup: approvals channel not configured*\n\n{hint}", NOTE_WARN))
+        return
+
+    # Commands that need Commander: say so at once when its service is down, instead of
+    # a misleading "not found" or a request card that can never be approved
+    needs_commander = {**{name: REQUEST_FORM_TITLES[t] for name, t in ACCESS_SUBCOMMANDS.items()},
+                       **{name: CREATE_SECRET_TITLE for name in CREATE_SECRET_SUBCOMMANDS}}
+    if subcommand in needs_commander and not keeper_client.is_reachable():
+        logger.warning(f"Rejected /{subcommand} from {payload.get('userName') or user_jid}: "
+                       f"Keeper Commander Service Mode is not reachable")
+        respond(build_service_unavailable_content(needs_commander[subcommand]))
         return
 
     if subcommand in ACCESS_SUBCOMMANDS:

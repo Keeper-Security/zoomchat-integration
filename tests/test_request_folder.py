@@ -42,9 +42,12 @@ def test_help_lists_both_commands(env):
     assert "request-record" in text and "request-folder" in text
 
 
-def test_folder_justification_required(env):
+def test_folder_missing_justification_opens_form(env):
     env.post(slash(f"request-folder {FOLDER_UID}"))
-    assert "Justification is required" in _reply_text(env) and "request-folder" in _reply_text(env)
+    to_jid, card, _ = env.zoom.sent[-1]
+    assert to_jid == "req-1@xmpp.zoom.us" and card["head"]["text"] == "Folder Access Request"
+    assert "Folder UID or description" in card_text(card) and "rqsubmit||folder" in card_values(card)
+    assert FOLDER_UID in card_text(card)
 
 
 def test_record_uid_in_folder_request_rejected(env):

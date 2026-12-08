@@ -284,7 +284,7 @@ def policy_message(result: dict) -> str:
     if result.get('policy') == 'password':
         lines = "\n".join(f"• {line}" for line in details)
         return (f"Password does not meet your organization's policy.\n{lines}\n"
-                f"Leave Password empty to generate one that meets it.")
+                f"Clear the Password field to generate one that meets it.")
     return (f"{' '.join(details) or 'This record type is restricted by your enterprise role policy.'} "
             f"Contact your Keeper administrator.")
 

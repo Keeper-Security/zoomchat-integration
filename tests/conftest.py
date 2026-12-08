@@ -117,9 +117,13 @@ class FakeKeeperClient:
         self.devices_pending = []   # None = Commander could not be asked
         self.device_actions = []    # (action, device_id)
         self.device_result = {"success": True}
+        self.reachable = True       # False = Commander Service Mode is down
 
     def health_check(self):
         return True
+
+    def is_reachable(self):
+        return self.reachable
 
     def get_record_by_uid(self, uid):
         if uid in self.folders:

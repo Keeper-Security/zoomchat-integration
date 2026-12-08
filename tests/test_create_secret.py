@@ -29,6 +29,8 @@ def _submit(button, inputs, user=REQUESTER):
         if value.startswith(("csf|", "cssub|")):
             # Zoom's shape for form dropdowns: a list of the chosen options
             items.append({"selectedItems": [{"text": "x", "value": value}]})
+        elif value.startswith("nopw|"):
+            items.append({"checkboxes": [{"text": "Leave password empty", "value": value, "action_id": "nopw"}]})
         else:
             items.append({"plain_text_input": {"text": action_id, "value": value, "action_id": action_id}})
     return {"event": "chat_message.submit",
@@ -165,6 +167,35 @@ def test_manual_password_is_used_but_never_logged_or_echoed(env, caplog):
     assert SECRET not in caplog.text
     sent = json.dumps([c for _, c, _ in env.zoom.sent] + [c for _, c in env.zoom.edits])
     assert SECRET not in sent
+
+
+def test_form_has_leave_password_empty_checkbox(env):
+    form = _pick_folder(env)
+    items = form["body"][0]["sections"]
+    (box,) = [i for i in items if i["type"] == "checkboxes"]
+    assert box["options"] == [{"text": "Leave password empty", "value": "nopw||"}]
+    assert items.index(box) == next(n for n, i in enumerate(items) if i.get("action_id") == "cs_password") + 1
+
+
+def test_leave_password_empty_creates_record_without_password(env, caplog):
+    caplog.set_level(logging.INFO)
+    form = _pick_folder(env)
+    create = next(v for v in _values(form) if v.startswith("cscreate|"))
+    env.post(_submit(create, {"cs_title": "No pw", "cs_password": "", "nopw": "nopw||"}))
+
+    (created,) = env.keeper.created
+    assert created["password"] is None and created["generate_password"] is False
+    assert "password: empty" in caplog.text
+
+
+def test_leave_password_empty_with_typed_password_keeps_form(env):
+    form = _pick_folder(env)
+    create = next(v for v in _values(form) if v.startswith("cscreate|"))
+    env.post(_submit(create, {"cs_title": "Both", "cs_password": SECRET, "nopw": "nopw||"}))
+
+    assert env.keeper.created == []
+    card = env.zoom.last_card()
+    assert "uncheck Leave password empty" in card_text(card) and SECRET not in card_text(card)
 
 
 def test_subfolder_and_nsf_target(env):
