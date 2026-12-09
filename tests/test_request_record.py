@@ -20,10 +20,11 @@ def _form_submit(button, identifier, justification, user=REQUESTER):
     items = [{"actionItem": {"text": "Submit Request", "value": button}},
              {"plain_text_input": {"action_id": "rq_identifier", "value": identifier}},
              {"plain_text_input": {"action_id": "rq_justification", "value": justification}}]
+    # Zoom's form submit has no user name
     return {"event": "chat_message.submit",
             "payload": {"account_id": "acct-1", "operator_id": user["userId"],
                         "object": {"bot_msg_id": "msg-9", "to_jid": user["userJid"], "user_jid": user["userJid"],
-                                   "user_name": user["userName"], "submit_items": items}}}
+                                   "submit_items": items}}}
 
 
 def _submit(env, cmd):
@@ -110,6 +111,8 @@ def test_form_submit_posts_approval_card(env):
     channel, card, _ = env.zoom.sent[-1]
     assert channel == CHANNEL and any(v.startswith("approve|") for v in card_values(card))
     assert "Need it for JIRA-1" in card_text(card)
+    # Requester shown by name (kept from the slash command), not by JID
+    assert REQUESTER["userName"] in card_text(card) and REQUESTER["userJid"] not in card_text(card)
     # The form is replaced with the confirmation; no extra DM
     assert "Request Submitted" in env.zoom.last_card()["head"]["text"]
     assert env.zoom.ephemerals_for(REQUESTER["userJid"]) == []

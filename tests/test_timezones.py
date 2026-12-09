@@ -66,7 +66,8 @@ def test_profile_timezone_kept_from_user_lookup(tmp_path):
         status_code = 200
 
         def json(self):
-            return {"id": "u1", "jid": "u1@xmpp.zoom.us", "email": "u1@example.com", "timezone": "Asia/Kolkata"}
+            return {"id": "u1", "jid": "u1@xmpp.zoom.us", "email": "u1@example.com", "timezone": "Asia/Kolkata",
+                    "display_name": "Uma One"}
 
     class Session:
         def get(self, url, headers=None, timeout=None):
@@ -80,3 +81,6 @@ def test_profile_timezone_kept_from_user_lookup(tmp_path):
     assert zc.get_user_timezone("u1") is None
     assert zc.get_user_email("u1") == "u1@example.com"
     assert zc.get_user_timezone("u1") == "Asia/Kolkata"
+    assert zc.get_user_name("u1") == "Uma One"  # from the same profile lookup
+    zc.remember_user_name("u2", "Sam Two")
+    assert zc.get_user_name("u2") == "Sam Two"

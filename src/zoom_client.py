@@ -108,6 +108,7 @@ class ZoomClient:
         self._user_token_path = os.path.join(data_dir, "zoom_oauth_token.json")
         self._email_cache: Dict[str, str] = {}
         self._timezone_cache: Dict[str, str] = {}
+        self._name_cache: Dict[str, str] = {}
         self._app_owner: Optional[Tuple[str, str]] = None
 
     # ------------------------------------------------------------------
@@ -246,7 +247,7 @@ class ZoomClient:
             if user_id.lower() in me_ids and me.get("email"):
                 logger.info(f"Resolved Zoom user {user_id} to email via /users/me: {me['email']}")
                 self._email_cache[user_id] = me["email"]
-                self._remember_timezone(user_id, me)
+                self._remember_profile(user_id, me)
                 return me["email"]
             logger.debug(f"/users/me belongs to a different user than {user_id}")
         except Exception as e:
@@ -283,10 +284,31 @@ class ZoomClient:
         self._app_owner = (account_id, user_jid)
         return self._app_owner
 
-    def _remember_timezone(self, user_id: str, profile: Dict[str, Any]):
+    def _remember_profile(self, user_id: str, profile: Dict[str, Any]):
         timezone = profile.get("timezone")
         if timezone:
             self._timezone_cache[user_id] = str(timezone)
+        name = profile.get("display_name") or " ".join(
+            str(part) for part in (profile.get("first_name"), profile.get("last_name")) if part)
+        if name and user_id not in self._name_cache:
+            self._name_cache[user_id] = str(name)
+
+    def remember_user_name(self, user_id: str, name: Optional[str]):
+        """Keep the display name from an event that has one (slash commands do, form submits don't)."""
+        if user_id and name:
+            self._name_cache[user_id] = name
+
+    def get_user_name(self, user_id: str, hint: Optional[str] = None) -> Optional[str]:
+        """
+        Display name for a Zoom user: ``hint`` from the event, a name seen earlier (slash
+        command or Zoom profile), else the Zoom profile looked up with the user's email.
+        """
+        if hint:
+            self.remember_user_name(user_id, hint)
+            return hint
+        if user_id not in self._name_cache:
+            self.get_user_email(user_id)
+        return self._name_cache.get(user_id)
 
     def get_user_timezone(self, user_id: str) -> Optional[str]:
         """
@@ -337,7 +359,7 @@ class ZoomClient:
                     if email:
                         logger.info(f"Resolved Zoom user {user_id} to email: {email}")
                         self._email_cache[user_id] = email
-                        self._remember_timezone(user_id, profile)
+                        self._remember_profile(user_id, profile)
                         return email
                 logger.debug(
                     f"User lookup with {kind} token returned HTTP {response.status_code}: "

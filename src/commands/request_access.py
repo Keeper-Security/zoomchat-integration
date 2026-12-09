@@ -143,6 +143,8 @@ def handle_access_request(payload: Dict[str, Any], text: str, request_type: Requ
 
     identifier, justification = parse_command_text(text)
     if not identifier or not justification:
+        # The form submit event has no user name, so keep it from the command
+        zoom_client.remember_user_name(payload.get("userId", ""), payload.get("userName"))
         logger.info(f"Opening {_subcommand(request_type)} form for {payload.get('userName') or user_jid}: "
                     f"{'justification' if identifier else 'UID or description'} missing")
         _open_request_form(user_jid, account_id, request_type, zoom_client, identifier, justification)
@@ -192,10 +194,11 @@ def handle_request_form_submit(button_value: str, items: List[Dict[str, Any]], p
         redraw(build_service_unavailable_content())
         return
 
+    user_id = payload.get("operator_id", "")
     request_payload = {
-        "userId": payload.get("operator_id", ""),
+        "userId": user_id,
         "userJid": user_jid,
-        "userName": obj.get("user_name") or user_jid,
+        "userName": zoom_client.get_user_name(user_id, hint=obj.get("user_name")) or user_jid,
         "accountId": account_id,
     }
     submit_access_request(request_payload, identifier, justification, request_type,

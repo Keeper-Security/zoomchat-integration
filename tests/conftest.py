@@ -39,6 +39,7 @@ class FakeZoomClient:
         self.emails = {"req-1": "riley@example.com", "app-1": "avery@example.com"}
         self.app_owner = ("acct-1", "owner-1@xmpp.zoom.us")
         self.timezones = {}  # Zoom user ID -> profile timezone
+        self.names = {}      # Zoom user ID -> display name
         self._n = 0
 
     def send_message(self, to_jid, content, user_jid, account_id=None):
@@ -68,6 +69,13 @@ class FakeZoomClient:
 
     def get_user_timezone(self, user_id):
         return self.timezones.get(user_id)
+
+    def remember_user_name(self, user_id, name):
+        if user_id and name:
+            self.names[user_id] = name
+
+    def get_user_name(self, user_id, hint=None):
+        return hint or self.names.get(user_id)
 
     # helpers
     def ephemerals_for(self, user_jid):
