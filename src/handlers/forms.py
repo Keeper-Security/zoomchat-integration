@@ -53,25 +53,19 @@ def submitted_values(items: List[Dict[str, Any]], choice_prefixes: Iterable[str]
     return values
 
 
-def wants_generated_password(password: str) -> bool:
-    """A blank password or ``$GEN`` means Commander generates one (``password=$GEN``)."""
-    return not password or password.upper() == "$GEN"
+PASSWORD_CONFLICT = "Clear the Password field or uncheck Auto-generate password."
 
 
-PASSWORD_CONFLICT = "Clear the Password field or uncheck Leave password empty."
-
-
-def password_choice(password: str, leave_empty: bool) -> Tuple[Optional[str], bool, Optional[str]]:
+def password_choice(password: str, generate: bool) -> Tuple[Optional[str], bool, Optional[str]]:
     """
-    ``(password, generate_password, error)`` for ``create_record``. With Leave password
-    empty checked the record has no password field; otherwise a blank Password (or
-    ``$GEN``) is generated. Checked with a typed password is an error, never a guess.
+    ``(password, generate_password, error)`` for ``create_record``. With Auto-generate
+    password checked Keeper generates one (``password=$GEN``); unchecked, the typed password
+    is used and a blank one means no password. Checked with a typed password is an error,
+    never a guess.
     """
-    if leave_empty:
-        return (None, False, PASSWORD_CONFLICT) if password else (None, False, None)
-    if wants_generated_password(password):
-        return None, True, None
-    return password, False, None
+    if generate:
+        return (None, False, PASSWORD_CONFLICT) if password else (None, True, None)
+    return (password or None), False, None
 
 
 def password_mode(password: Optional[str], generate_password: bool) -> str:

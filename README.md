@@ -41,7 +41,7 @@ stored in `data/approvals.json`.
    *Find shared folder* search box; *Next* loads the subfolders. View-only folders aren't offered.
 2. Choose where to save it (optional subfolder dropdown of one-line paths, with a *Find folder* box; `tree -s -v`),
    then fill in Title (required), Login, Password, Website Address and Notes.
-   A blank password is auto-generated (`password=$GEN`) unless **Leave password empty** is checked, which creates the record without one (checked with a typed password keeps the form open with a warning); a typed password passes through Zoom, and the card says so.
+   With **Auto-generate password** checked, Keeper generates the password (`password=$GEN`); unchecked, a blank Password creates the record without one (checked with a typed password keeps the form open with a warning). A typed password passes through Zoom, and the card says so.
 3. `record-add` (Classic) or `nsf-record-add` (Nested Share Folder) creates the record. The user sees the new
    record UID, and a notice (user, title, UID, folder; no secrets) is posted to the approvals channel.
    Card values come from the client, so before each step the folder is checked again against Commander: the shared
@@ -80,7 +80,7 @@ Nothing is stored on the server for this flow, and submitted values are never lo
      duration controls appear.
    - **Create New Record** (record requests by description only): from the results
      or "no results", the approver fills a form on the card: *Permission model* (Nested Share Folder record
-     by default, or Classic record), Title (pre-filled with the search), Login (required), Password (blank = auto-generate; **Leave password empty** for none),
+     by default, or Classic record), Title (pre-filled with the search), Login (required), Password (blank = none; check **Auto-generate password** to generate one),
      Website Address, Notes, and *Self-destruct* (Classic only). There is no folder choice:
      `record-add` / `nsf-record-add` runs without `--folder`. The card then shows the new record selected,
      ready to approve. A self-destruct record is shared View Only for the self-destruct duration.

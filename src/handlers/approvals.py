@@ -33,7 +33,7 @@ from ..utils import (
 from ..views import (
     ACTION_APPROVE, ACTION_CHANGE_RECORD, ACTION_DENY, ACTION_PICK, ACTION_RESYNC, ACTION_SEARCH,
     ACTION_NEW_RECORD, ACTION_NEW_RECORD_BACK, ACTION_NEW_RECORD_SUBMIT, ACTION_PERMISSION_MODEL,
-    EMPTY_PASSWORD, SELECT_SELF_DESTRUCT,
+    GENERATE_PASSWORD, SELECT_SELF_DESTRUCT,
     CS_BACK, CS_CANCEL, CS_CREATE, CS_FIND, CS_FOLDER_FIND, CS_FOLDER_SYNC, CS_NEXT, CS_SUB_SYNC,
     RQ_CANCEL, RQ_SUBMIT,
     SELECT_DURATION, SELECT_PERMISSION, SELECT_RECORD, SELECT_ROTATE,
@@ -133,7 +133,7 @@ def handle_interactive_action(payload: Dict[str, Any], zoom_client, config, keep
     elif action == SELECT_RECORD:
         # A radio choice delivered as a plain action instead of a form submit
         _apply_choice(action, approval_id, arg, payload, zoom_client, config, keeper_client, store)
-    elif action == EMPTY_PASSWORD:
+    elif action == GENERATE_PASSWORD:
         pass  # Checkbox toggle; read from the form submit
     elif action == ACTION_PICK:
         warn_on_card(approval_id, payload, "Select an item in the dropdown first.", zoom_client, config, store)
@@ -236,7 +236,7 @@ def handle_interactive_select(payload: Dict[str, Any], zoom_client, config, keep
     if not items:
         return
     kind, approval_id, arg = decode_value(items[0].get("value", ""))
-    if kind in (SELECT_SELF_DESTRUCT, EMPTY_PASSWORD):
+    if kind in (SELECT_SELF_DESTRUCT, GENERATE_PASSWORD):
         return  # Read from the form submit
     _apply_choice(kind, approval_id, arg, payload, zoom_client, config, keeper_client, store)
 

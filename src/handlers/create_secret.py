@@ -28,7 +28,7 @@ from ..utils import (
 )
 from ..views import (
     CREATE_SECRET_TITLE, CS_BACK, CS_CANCEL, CS_CREATE, CS_FIND, CS_FOLDER, CS_FOLDER_FIND, CS_FOLDER_SYNC,
-    CS_NEXT, CS_SUB_SYNC, CS_SUBFOLDER, EMPTY_PASSWORD,
+    CS_NEXT, CS_SUB_SYNC, CS_SUBFOLDER, GENERATE_PASSWORD,
     NOTE_ERROR, NOTE_WARN,
     build_create_secret_folder_card, build_create_secret_form, build_create_secret_notification,
     build_create_secret_result, build_create_secret_status, decode_folder, notice_content, safe_path,
@@ -152,7 +152,7 @@ def handle_create_secret_submit(button_value: str, items: List[Dict[str, Any]], 
     user_jid = obj.get("user_jid", "")
     message_id = obj.get("bot_msg_id", "")
     account_id = payload.get("account_id", "")
-    inputs = submitted_values(items, (CS_FOLDER, CS_SUBFOLDER, EMPTY_PASSWORD))
+    inputs = submitted_values(items, (CS_FOLDER, CS_SUBFOLDER, GENERATE_PASSWORD))
     action = button_value.split("|", 1)[0]
 
     if action in (CS_FOLDER_FIND, CS_FOLDER_SYNC):
@@ -287,7 +287,7 @@ def _create_record(button_value, inputs, payload, user_jid, message_id, account_
     if not is_safe_web_url(url):
         redraw(URL_SCHEME_WARNING)
         return
-    password, generate_password, password_error = password_choice(password, EMPTY_PASSWORD in inputs)
+    password, generate_password, password_error = password_choice(password, GENERATE_PASSWORD in inputs)
     if password_error:
         redraw(password_error)
         return

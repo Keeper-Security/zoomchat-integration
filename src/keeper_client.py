@@ -1232,8 +1232,14 @@ class KeeperClient:
             if failure:
                 return [], failure
             if err or result_data.get('status') != 'success':
-                logger.warning(f"share-report failed: {err.get('error') if err else self._error_message(result_data)}")
-                return [], None
+                reason = err.get('error') if err else self._error_message(result_data)
+                logger.warning(f"share-report failed: {reason}")
+                # Not "no folders": usually Commander is still busy with another command (the
+                # first epm sync-down on a new service can take minutes), so say so
+                return [], {'success': False, 'error': (
+                    "Keeper Commander didn't return the folder list in time. It may still be busy "
+                    "(for example, syncing after a restart). Try again in a few minutes."
+                    if err else f"Commander couldn't list shared folders: {reason}")}
             data = result_data.get('data', [])
             self._share_report_rows = [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
             self._share_report_at = time.time()

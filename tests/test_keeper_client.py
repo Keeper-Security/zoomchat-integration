@@ -193,6 +193,15 @@ def test_share_report_reused_until_sync(make_client):
     assert sum(c.startswith("share-report") for c in kc.session.commands) == 2
 
 
+def test_share_report_timeout_is_an_error_not_no_folders(make_client):
+    """Commander busy (e.g. a first epm sync-down) must not read as "no shared folders"."""
+    kc = make_client()
+    kc._submit_and_poll = lambda command, max_wait=10: (None, {"success": False, "error": "Command timed out or failed"})
+    folders, error = kc.get_user_shared_folders("a@b.com")
+    assert folders == [] and "Try again in a few minutes" in error["error"]
+    assert kc._share_report_rows is None  # a failure isn't cached
+
+
 def test_is_reachable_only_false_when_service_mode_cannot_be_reached():
     import requests
     from unittest import mock

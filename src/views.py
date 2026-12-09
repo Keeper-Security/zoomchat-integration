@@ -589,7 +589,7 @@ def _create_record_form_card(request: AccessRequest, card: Dict[str, Any],
                     value=prefill.get("title", truncate_text(request.current_query, 500))),
         _text_input("nr_login", "Login (required)", "Email or username", value=prefill.get("login", "")),
         _text_input("nr_password", "Password", PASSWORD_PLACEHOLDER),
-        _empty_password_checkbox(),
+        _generate_password_checkbox(),
         _note(PASSWORD_HINT),
         _text_input("nr_url", "Website Address", "https://", value=prefill.get("url", "")),
         _text_input("nr_notes", "Notes", "Optional notes", multiline=True, max_length=2000,
@@ -1071,15 +1071,15 @@ CS_BACK = "csback"       # button: step 2 back to the shared folder step
 CREATE_SECRET_TITLE = "Create Secret"
 # Shared by the create-secret and Create New Record forms. Zoom draws inputs at a fixed
 # width, so placeholders stay short enough to show in full.
-PASSWORD_PLACEHOLDER = "Leave blank to auto-generate"
+PASSWORD_PLACEHOLDER = "Leave blank for no password"
 PASSWORD_HINT = "*Recommended:* auto-generated passwords never pass through Zoom; typed ones do."
-EMPTY_PASSWORD = "nopw"  # checkbox option: create the record without a password
+GENERATE_PASSWORD = "genpw"  # checkbox option: Keeper generates the password
 
 
-def _empty_password_checkbox() -> Dict[str, Any]:
-    """Unchecked, a blank Password is generated; checked, the record has no password."""
-    return {"type": "checkboxes", "action_id": EMPTY_PASSWORD,
-            "options": [{"text": "Leave password empty", "value": encode_value(EMPTY_PASSWORD, "")}]}
+def _generate_password_checkbox() -> Dict[str, Any]:
+    """Checked, Keeper generates the password; unchecked, a blank Password means no password."""
+    return {"type": "checkboxes", "action_id": GENERATE_PASSWORD,
+            "options": [{"text": "Auto-generate password", "value": encode_value(GENERATE_PASSWORD, "")}]}
 
 
 def encode_folder(action: str, uid: str, is_nsf: bool, name: str = "") -> str:
@@ -1235,7 +1235,7 @@ def build_create_secret_form(folder_uid: str, folder_name: str, is_nsf: bool,
         _text_input("cs_title", "Title (required)", "Record title", value=prefill.get("title", "")),
         _text_input("cs_login", "Login", "Email or username", value=prefill.get("login", "")),
         _text_input("cs_password", "Password", PASSWORD_PLACEHOLDER),
-        _empty_password_checkbox(),
+        _generate_password_checkbox(),
         _note(PASSWORD_HINT),
         _text_input("cs_url", "Website Address", "https://", value=prefill.get("url", "")),
         _text_input("cs_notes", "Notes", "Optional notes", multiline=True, max_length=2000,

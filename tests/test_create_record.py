@@ -21,7 +21,7 @@ def _open_form(env, aid):
     return env.zoom.last_card()
 
 
-def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROVER, empty_password=False):
+def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROVER, generate_password=False):
     """The permission model is set with its button first; the submit carries the self-destruct dropdown."""
     if model == "classic":
         env.post(click(f"nrvault|{aid}|classic", user=user))
@@ -29,8 +29,8 @@ def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROV
     items = [{"actionItem": {"text": "Create Record", "value": f"newrecsub|{aid}|"}}]
     if model == "classic":
         items.append({"selectedItems": [{"text": self_destruct, "value": f"nrsd|{aid}|{self_destruct}"}]})
-    if empty_password:
-        items.append({"checkboxes": [{"text": "Leave password empty", "value": "nopw||", "action_id": "nopw"}]})
+    if generate_password:
+        items.append({"checkboxes": [{"text": "Auto-generate password", "value": "genpw||", "action_id": "genpw"}]})
     items += [{"plain_text_input": {"action_id": k, "value": v}} for k, v in fields.items()]
     env.post({"event": "chat_message.submit",
               "payload": {"account_id": "acct-1", "operator_id": user["userId"],
@@ -106,7 +106,7 @@ def test_classic_self_destruct_is_view_only_for_its_duration(env):
     aid = _request(env)
     _open_form(env, aid)
     _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": ""},
-                 model="classic", self_destruct="1h")
+                 model="classic", self_destruct="1h", generate_password=True)
 
     (created,) = env.keeper.created
     assert created["is_nsf"] is False and created["self_destruct"] == "1h" and created["generate_password"]
@@ -144,16 +144,17 @@ def test_commander_error_shown_on_form(env):
     assert env.store.get(aid).creating_record is True
 
 
-def test_leave_password_empty(env):
+def test_auto_generate_password_checkbox(env):
     aid = _request(env)
     form = _open_form(env, aid)
     assert any(i["type"] == "checkboxes" for s in form["body"] for i in s.get("sections", []))
 
-    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": "pw"}, empty_password=True)
-    assert "uncheck Leave password empty" in card_text(env.zoom.last_card())
+    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": "pw"}, generate_password=True)
+    assert "uncheck Auto-generate password" in card_text(env.zoom.last_card())
     assert env.keeper.created == []
 
-    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": ""}, empty_password=True)
+    # Unchecked and blank: no password
+    _submit_form(env, aid, {"nr_title": "Temp", "nr_login": "bob", "nr_password": ""})
     (created,) = env.keeper.created
     assert created["password"] is None and created["generate_password"] is False
 

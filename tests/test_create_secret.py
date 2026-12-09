@@ -29,8 +29,8 @@ def _submit(button, inputs, user=REQUESTER):
         if value.startswith(("csf|", "cssub|")):
             # Zoom's shape for form dropdowns: a list of the chosen options
             items.append({"selectedItems": [{"text": "x", "value": value}]})
-        elif value.startswith("nopw|"):
-            items.append({"checkboxes": [{"text": "Leave password empty", "value": value, "action_id": "nopw"}]})
+        elif value.startswith("genpw|"):
+            items.append({"checkboxes": [{"text": "Auto-generate password", "value": value, "action_id": "genpw"}]})
         else:
             items.append({"plain_text_input": {"text": action_id, "value": value, "action_id": action_id}})
     return {"event": "chat_message.submit",
@@ -145,7 +145,7 @@ def test_record_form_has_fields_warning_and_subfolders(env):
 def test_create_with_auto_generated_password_and_notification(env):
     form = _pick_folder(env)
     create = next(v for v in _values(form) if v.startswith("cscreate|"))
-    env.post(_submit(create, {"cs_title": "Prod DB", "cs_login": "admin", "cs_password": "",
+    env.post(_submit(create, {"cs_title": "Prod DB", "cs_login": "admin", "cs_password": "", "genpw": "genpw||",
                               "cs_url": "https://db.example.com", "cs_notes": "line1\nline2"}))
 
     (created,) = env.keeper.created
@@ -169,33 +169,35 @@ def test_manual_password_is_used_but_never_logged_or_echoed(env, caplog):
     assert SECRET not in sent
 
 
-def test_form_has_leave_password_empty_checkbox(env):
+def test_form_has_auto_generate_password_checkbox(env):
     form = _pick_folder(env)
     items = form["body"][0]["sections"]
     (box,) = [i for i in items if i["type"] == "checkboxes"]
-    assert box["options"] == [{"text": "Leave password empty", "value": "nopw||"}]
+    assert box["options"] == [{"text": "Auto-generate password", "value": "genpw||"}]
     assert items.index(box) == next(n for n, i in enumerate(items) if i.get("action_id") == "cs_password") + 1
+    password = next(i for i in items if i.get("action_id") == "cs_password")
+    assert password["placeholder"] == "Leave blank for no password"
 
 
-def test_leave_password_empty_creates_record_without_password(env, caplog):
+def test_blank_password_without_checkbox_creates_record_without_password(env, caplog):
     caplog.set_level(logging.INFO)
     form = _pick_folder(env)
     create = next(v for v in _values(form) if v.startswith("cscreate|"))
-    env.post(_submit(create, {"cs_title": "No pw", "cs_password": "", "nopw": "nopw||"}))
+    env.post(_submit(create, {"cs_title": "No pw", "cs_password": ""}))
 
     (created,) = env.keeper.created
     assert created["password"] is None and created["generate_password"] is False
     assert "password: empty" in caplog.text
 
 
-def test_leave_password_empty_with_typed_password_keeps_form(env):
+def test_auto_generate_with_typed_password_keeps_form(env):
     form = _pick_folder(env)
     create = next(v for v in _values(form) if v.startswith("cscreate|"))
-    env.post(_submit(create, {"cs_title": "Both", "cs_password": SECRET, "nopw": "nopw||"}))
+    env.post(_submit(create, {"cs_title": "Both", "cs_password": SECRET, "genpw": "genpw||"}))
 
     assert env.keeper.created == []
     card = env.zoom.last_card()
-    assert "uncheck Leave password empty" in card_text(card) and SECRET not in card_text(card)
+    assert "uncheck Auto-generate password" in card_text(card) and SECRET not in card_text(card)
 
 
 def test_subfolder_and_nsf_target(env):
