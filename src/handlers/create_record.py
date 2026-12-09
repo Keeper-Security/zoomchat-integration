@@ -117,7 +117,7 @@ def handle_create_record_submit(approval_id: str, items: List[Dict[str, Any]], c
         if not is_safe_web_url(url):
             _show_form_error(request, URL_SCHEME_WARNING, prefill, store, zoom_client)
             return
-        password, generate_password, password_error = password_choice(password, GENERATE_PASSWORD in inputs)
+        password, generate_password, password_error = password_choice(password, bool(inputs.get(GENERATE_PASSWORD)))
         if password_error:
             _show_form_error(request, password_error, prefill, store, zoom_client)
             return

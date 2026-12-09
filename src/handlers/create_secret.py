@@ -287,7 +287,7 @@ def _create_record(button_value, inputs, payload, user_jid, message_id, account_
     if not is_safe_web_url(url):
         redraw(URL_SCHEME_WARNING)
         return
-    password, generate_password, password_error = password_choice(password, GENERATE_PASSWORD in inputs)
+    password, generate_password, password_error = password_choice(password, bool(inputs.get(GENERATE_PASSWORD)))
     if password_error:
         redraw(password_error)
         return

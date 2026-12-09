@@ -30,7 +30,8 @@ def _submit_form(env, aid, fields, model="nsf", self_destruct="off", user=APPROV
     if model == "classic":
         items.append({"selectedItems": [{"text": self_destruct, "value": f"nrsd|{aid}|{self_destruct}"}]})
     if generate_password:
-        items.append({"checkboxes": [{"text": "Auto-generate password", "value": "genpw||", "action_id": "genpw"}]})
+        items.append({"selected_checkboxes": {"items": [{"text": "Auto-generate password", "value": "genpw||"}],
+                                              "action_id": "genpw"}})
     items += [{"plain_text_input": {"action_id": k, "value": v}} for k, v in fields.items()]
     env.post({"event": "chat_message.submit",
               "payload": {"account_id": "acct-1", "operator_id": user["userId"],

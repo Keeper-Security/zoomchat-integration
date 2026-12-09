@@ -14,6 +14,16 @@
 
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from ..logger import logger
+
+_STATE_KEYS = ("checked", "selected", "is_checked", "isChecked", "is_selected", "isSelected")
+
+
+def _is_unchecked(entry: Dict[str, Any]) -> bool:
+    """An option Zoom sent with its state off (``false``, ``"false"`` or ``0``)."""
+    return any(key in entry and str(entry[key]).strip().lower() in ("false", "0", "")
+               for key in _STATE_KEYS)
+
 
 def submitted_values(items: List[Dict[str, Any]], choice_prefixes: Iterable[str] = ()) -> Dict[str, str]:
     """
@@ -29,17 +39,23 @@ def submitted_values(items: List[Dict[str, Any]], choice_prefixes: Iterable[str]
         for kind, data in item.items():
             if kind == "actionItem":
                 continue
+            if kind != "plain_text_input":
+                # Choices hold only the card's own values, never typed text, so they're safe to log
+                logger.debug(f"Form submit {kind}: {data}")
             # Dropdowns arrive as ``selectedItems``: a list of the chosen options. Checkboxes
-            # may nest their checked options, so those are read the same way.
+            # arrive as ``selected_checkboxes: {"items": [<checked options>], "action_id": ...}``
+            # (``items`` empty when unchecked); their options are read the same way.
             entries = list(data) if isinstance(data, list) else [data]
+            containers = []
             for entry in list(entries):
                 if isinstance(entry, dict):
-                    for key in ("selected_options", "selected_items"):
+                    for key in ("items", "selected_options", "selected_items"):
                         if isinstance(entry.get(key), list):
                             entries += entry[key]
+                            containers.append(entry)
             for entry in entries:
-                if not isinstance(entry, dict) or entry.get("checked") is False or entry.get("selected") is False:
-                    continue
+                if not isinstance(entry, dict) or _is_unchecked(entry) or any(entry is c for c in containers):
+                    continue  # a container isn't a choice: only its options are
                 value = (entry.get("value")
                          or (entry.get("selected_option") or {}).get("value")
                          or (entry.get("selected_item") or {}).get("value") or "")

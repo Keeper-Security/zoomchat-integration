@@ -30,7 +30,9 @@ def _submit(button, inputs, user=REQUESTER):
             # Zoom's shape for form dropdowns: a list of the chosen options
             items.append({"selectedItems": [{"text": "x", "value": value}]})
         elif value.startswith("genpw|"):
-            items.append({"checkboxes": [{"text": "Auto-generate password", "value": value, "action_id": "genpw"}]})
+            # Zoom's shape for checkboxes: the checked options under ``items``
+            items.append({"selected_checkboxes": {"items": [{"text": "Auto-generate password", "value": value}],
+                                                  "action_id": "genpw"}})
         else:
             items.append({"plain_text_input": {"text": action_id, "value": value, "action_id": action_id}})
     return {"event": "chat_message.submit",
@@ -323,3 +325,14 @@ def test_subfolder_of_nsf_folder_uses_nsf_record_add(env):
     create = next(v for v in _values(form) if v.startswith("cscreate|"))
     env.post(_submit(create, {"cs_title": "POD2 Cred's", "cssub": sub}))
     assert env.keeper.created[-1]["folder_uid"] == "N" * 22 and env.keeper.created[-1]["is_nsf"] is True
+
+
+def test_unchecked_auto_generate_box_is_ignored(env):
+    """Unchecked, Zoom still sends the checkbox, with no options under ``items``."""
+    form = _pick_folder(env)
+    create = next(v for v in _values(form) if v.startswith("cscreate|"))
+    submit = _submit(create, {"cs_title": "Typed", "cs_password": SECRET})
+    submit["payload"]["object"]["submit_items"].append({"selected_checkboxes": {"items": [], "action_id": "genpw"}})
+    env.post(submit)
+    (created,) = env.keeper.created
+    assert created["password"] == SECRET and created["generate_password"] is False
