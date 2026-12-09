@@ -33,8 +33,9 @@ from ..utils import (
 from ..views import (
     ACTION_APPROVE, ACTION_CHANGE_RECORD, ACTION_DENY, ACTION_PICK, ACTION_RESYNC, ACTION_SEARCH,
     ACTION_NEW_RECORD, ACTION_NEW_RECORD_BACK, ACTION_NEW_RECORD_SUBMIT, ACTION_PERMISSION_MODEL,
-    SELECT_SELF_DESTRUCT,
+    EMPTY_PASSWORD, SELECT_SELF_DESTRUCT,
     CS_BACK, CS_CANCEL, CS_CREATE, CS_FIND, CS_FOLDER_FIND, CS_FOLDER_SYNC, CS_NEXT, CS_SUB_SYNC,
+    RQ_CANCEL, RQ_SUBMIT,
     SELECT_DURATION, SELECT_PERMISSION, SELECT_RECORD, SELECT_ROTATE,
     build_access_denied_content, build_access_granted_content,
     build_invitation_sent_content, build_share_link_content, decode_value, is_pam_target,
@@ -132,6 +133,8 @@ def handle_interactive_action(payload: Dict[str, Any], zoom_client, config, keep
     elif action == SELECT_RECORD:
         # A radio choice delivered as a plain action instead of a form submit
         _apply_choice(action, approval_id, arg, payload, zoom_client, config, keeper_client, store)
+    elif action == EMPTY_PASSWORD:
+        pass  # Checkbox toggle; read from the form submit
     elif action == ACTION_PICK:
         warn_on_card(approval_id, payload, "Select an item in the dropdown first.", zoom_client, config, store)
     elif action == ACTION_CHANGE_RECORD:
@@ -151,6 +154,9 @@ def handle_interactive_action(payload: Dict[str, Any], zoom_client, config, keep
     elif action == CS_CANCEL:
         from .create_secret import cancel_create_secret
         cancel_create_secret(payload, zoom_client)
+    elif action == RQ_CANCEL:
+        from ..commands.request_access import cancel_request_form
+        cancel_request_form(payload, zoom_client)
     else:
         logger.warning(f"Unknown button value: {value!r}")
 
@@ -158,7 +164,8 @@ def handle_interactive_action(payload: Dict[str, Any], zoom_client, config, keep
 def handle_form_submit(payload: Dict[str, Any], zoom_client, config, keeper_client, store):
     """
     Handle ``chat_message.submit`` from a form card: the search results (dropdown
-    or a new search), the approver's Create New Record form, or the create-secret cards.
+    or a new search), the approver's Create New Record form, the create-secret cards, or the
+    requester's request form.
     All inputs arrive in ``payload.object.submit_items``.
     """
     obj = payload.get("object") or {}
@@ -171,6 +178,10 @@ def handle_form_submit(payload: Dict[str, Any], zoom_client, config, keeper_clie
     if button.split("|", 1)[0] in (CS_FOLDER_FIND, CS_FOLDER_SYNC, CS_NEXT, CS_FIND, CS_SUB_SYNC, CS_CREATE):
         from .create_secret import handle_create_secret_submit
         handle_create_secret_submit(button, items, payload, zoom_client, config, keeper_client)
+        return
+    if button.split("|", 1)[0] == RQ_SUBMIT:
+        from ..commands.request_access import handle_request_form_submit
+        handle_request_form_submit(button, items, payload, zoom_client, config, keeper_client, store)
         return
 
     ctx_payload = {
@@ -225,8 +236,8 @@ def handle_interactive_select(payload: Dict[str, Any], zoom_client, config, keep
     if not items:
         return
     kind, approval_id, arg = decode_value(items[0].get("value", ""))
-    if kind == SELECT_SELF_DESTRUCT:
-        return  # Read from the Create New Record form submit
+    if kind in (SELECT_SELF_DESTRUCT, EMPTY_PASSWORD):
+        return  # Read from the form submit
     _apply_choice(kind, approval_id, arg, payload, zoom_client, config, keeper_client, store)
 
 
