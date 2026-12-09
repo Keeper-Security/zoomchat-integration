@@ -264,9 +264,8 @@ def submit_access_request(payload: Dict[str, Any], identifier: str, justificatio
 
     # Multi-channel approver: route to the requester's team channel when
     # enabled, else the default approvals channel.
-    requester_email = payload.get("userEmail") or payload.get("email")
-    if config.multichannel_approver.enabled:
-        requester_email = zoom_client.get_user_email(user_id, hint=requester_email)
+    # Shown on the card and used for team-channel routing; looked up again at approval if this fails
+    requester_email = zoom_client.get_user_email(user_id, hint=payload.get("userEmail") or payload.get("email"))
     approvals_channel = resolve_approval_channel(config, keeper_client, requester_email)
 
     request = AccessRequest(

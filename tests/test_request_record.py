@@ -111,8 +111,9 @@ def test_form_submit_posts_approval_card(env):
     channel, card, _ = env.zoom.sent[-1]
     assert channel == CHANNEL and any(v.startswith("approve|") for v in card_values(card))
     assert "Need it for JIRA-1" in card_text(card)
-    # Requester shown by name (kept from the slash command), not by JID
-    assert REQUESTER["userName"] in card_text(card) and REQUESTER["userJid"] not in card_text(card)
+    # Title shows the name (kept from the slash command), the Requester field the email; never the JID
+    assert card["head"]["sub_head"]["text"] == f"from {REQUESTER['userName']}"
+    assert "riley@example.com" in card_text(card) and REQUESTER["userJid"] not in card_text(card)
     # The form is replaced with the confirmation; no extra DM
     assert "Request Submitted" in env.zoom.last_card()["head"]["text"]
     assert env.zoom.ephemerals_for(REQUESTER["userJid"]) == []

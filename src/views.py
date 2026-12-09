@@ -362,7 +362,7 @@ def _card_title(request: AccessRequest) -> str:
 
 def _request_fields(request: AccessRequest) -> Dict[str, Any]:
     return _fields([
-        ("Requester", request.requester_name),
+        ("Requester", request.requester_email or request.requester_name),
         ("Request ID", request.approval_id),
         (_noun(request), sanitize_hyperlinks(request.identifier)),
         ("Requested", request.created_at),
