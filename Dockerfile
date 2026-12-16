@@ -3,10 +3,16 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV HOME=/home/keeper \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
     ZOOM_CONFIG_PATH=/app/config/zoom_config.yaml
+
+# Create a non-root runtime user
+RUN groupadd --gid 1000 keeper && \
+    useradd --uid 1000 --gid 1000 --home-dir /home/keeper --create-home \
+    --shell /usr/sbin/nologin keeper
 
 # Copy requirements first
 COPY requirements.txt .
@@ -16,11 +22,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ ./src/
 COPY run_zoom.py .
 
-# Non-root user; logs and state are written to mounted volumes
-RUN useradd --create-home --uid 1000 keeper \
-    && mkdir -p /app/logs /app/data /app/config \
-    && chown -R keeper:keeper /app
-USER keeper
+# Code stays root-owned and read-only; only logs and state are writable by the runtime user
+RUN chmod -R a+rX /app/src && \
+    chmod a+r /app/run_zoom.py && \
+    mkdir -p /app/logs /app/data /app/config && \
+    chmod a+rx /app/config && \
+    chown 1000:1000 /app/logs /app/data
+
+# Run the application as a numeric non-root user
+USER 1000:1000
 
 EXPOSE 3000
 
