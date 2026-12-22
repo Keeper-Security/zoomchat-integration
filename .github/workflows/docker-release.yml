@@ -1,17 +1,20 @@
-# Publishes immutable multi-arch image tags to Docker Hub on a version tag.
+# Publishes a multi-arch image to Docker Hub on a version tag, then moves :latest after approval.
 #
-# This workflow never modifies :latest. It publishes only :vX.Y.Z and :<short-sha>.
-# Moving :latest is a separate manual step (docker-promote-latest.yml) that copies an
-# already-published digest, so :latest always resolves to a verified image.
+# The build job publishes only the immutable :vX.Y.Z and :<short-sha> tags. The promote job then
+# waits for a reviewer on the "release" environment; approving it copies the verified digest to
+# :latest. Commander's zoom-app-setup deploys keeper/zoom-app:latest, so approval is the step that
+# ships a release to users. Prereleases (-rc.N) never touch :latest.
 #
-# Docker Hub credentials come from Keeper Secrets Manager: the "release" environment holds
-# only KSM_CONFIG, and ksm-action reads the login and token from the Keeper record.
+# Docker Hub credentials come from Keeper Secrets Manager: the "publish" and "release"
+# environments each hold only KSM_CONFIG, and ksm-action reads the login and token from the
+# Keeper record.
 #
 # Release steps:
 #   1. Set __version__ in src/__init__.py and merge to main
 #   2. git tag v1.0.0-rc.1 && git push origin v1.0.0-rc.1   (optional prerelease)
 #   3. git tag v1.0.0 && git push origin v1.0.0
-#   4. Run "Promote Docker Image to :latest" against the verified tag
+#   4. Pull and check :v1.0.0, then approve the "release" deployment on the run page
+#      (Review deployments). Reject it to leave :latest where it is.
 
 name: Release Docker Image
 
@@ -23,7 +26,6 @@ permissions:
   contents: read
 
 # Fixed group, not ref-scoped, so concurrent tag pushes cannot race on the registry.
-# Shared with the promote workflow.
 concurrency:
   group: docker-release
   cancel-in-progress: false
@@ -91,7 +93,7 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: release
+    environment: publish
     permissions:
       contents: read
     steps:
@@ -194,5 +196,90 @@ jobs:
             echo "- digest \`${{ steps.build.outputs.digest }}\`"
             echo "- prerelease: \`${{ needs.validate.outputs.prerelease }}\`"
             echo
-            echo ':latest was not modified. Run **Promote Docker Image to :latest** once this tag is verified.'
+            if [ "${{ needs.validate.outputs.prerelease }}" = "true" ]; then
+              echo ':latest was not modified (prerelease).'
+            else
+              echo ':latest was not modified yet. Check the image, then approve the **release** deployment to promote it.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    needs: [validate, build]
+    if: needs.validate.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Required reviewers on this environment make the job wait for approval.
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      # Approval can come long after the build, so re-check that no higher GA tag was
+      # released in the meantime.
+      - name: Refuse to move :latest backwards
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          HIGHEST="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-' | sort -V | tail -1)"
+          if [ "$VERSION" != "$HIGHEST" ]; then
+            echo "::error::$VERSION is not the highest GA tag ($HIGHEST); refusing to move :latest backwards"
+            exit 1
+          fi
+          echo "OK: $VERSION is the highest GA tag"
+
+      - name: Retrieve Docker Hub credentials from Keeper
+        id: ksm
+        uses: Keeper-Security/ksm-action@v2
+        with:
+          keeper-secret-config: ${{ secrets.KSM_CONFIG }}
+          secrets: |
+            T66bfIYovEokbFOAThgqbA/field/login > DOCKERHUB_USERNAME
+            T66bfIYovEokbFOAThgqbA/field/password > DOCKERHUB_TOKEN
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ steps.ksm.outputs.DOCKERHUB_USERNAME }}
+          password: ${{ steps.ksm.outputs.DOCKERHUB_TOKEN }}
+
+      - name: Verify the source tag is a complete multi-arch image
+        run: |
+          set -euo pipefail
+          SRC="${IMAGE_NAME}:${VERSION}"
+          PLATFORMS="$(docker buildx imagetools inspect "$SRC" --raw \
+            | jq -r '.manifests[] | select(.platform.architecture != "unknown")
+                     | "\(.platform.os)/\(.platform.architecture)"' | sort -u)"
+          echo "Source platforms:"
+          printf '%s\n' "$PLATFORMS"
+          for required in linux/amd64 linux/arm64; do
+            if ! grep -qx "$required" <<<"$PLATFORMS"; then
+              echo "::error::$SRC is missing $required; refusing to promote a partial image"
+              exit 1
+            fi
+          done
+
+      - name: Point :latest at the released version
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE_NAME}:latest" \
+            "${IMAGE_NAME}:${VERSION}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:latest"
+
+      - name: Summary
+        run: |
+          {
+            echo "### \`${IMAGE_NAME}:latest\` now points at \`${VERSION}\`"
+            echo
+            echo 'Copied by digest, so :latest is identical to the verified image.'
           } >> "$GITHUB_STEP_SUMMARY"
