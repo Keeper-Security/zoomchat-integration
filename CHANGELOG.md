@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to the Keeper Zoom Team Chat app are documented in this file.
+
+## [1.0.0] - 2026-12-22
+
+### Added
+
+- Initial release: a Keeper chatbot for Zoom Team Chat, deployed as an admin-managed Zoom app.
+  `/keeper request-record`, `/keeper request-folder`, `/keeper one-time-share`, `/keeper create-secret` and
+  `/keeper help`, PEDM approval cards and Cloud SSO device approval cards.
+- Docker image `keeper/zoom-app` for linux/amd64 and linux/arm64. It runs as the non-root user `1000:1000` and reads
+  its configuration from Keeper Secrets Manager records created by Commander's `zoom-app-setup`.
+
+[1.0.0]: https://github.com/Keeper-Security/zoomchat-integration/releases/tag/v1.0.0
