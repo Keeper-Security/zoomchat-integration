@@ -2,6 +2,14 @@
 
 All notable changes to the Keeper Zoom Team Chat app are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- OIDC support on Kubernetes. When running in Docker or Kubernetes, `localhost` / `127.0.0.1` in the Keeper service
+  URL is rewritten to the `commander-zoom` service name. On Kubernetes, set `fsGroup: 1000` for mounted volumes so the
+  non-root user can write to them.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

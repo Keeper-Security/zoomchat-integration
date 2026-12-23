@@ -8,7 +8,7 @@ import stat
 import pytest
 import yaml
 
-from src import ksm_utils
+from src import ksm_utils, utils
 from src.config import Config
 
 COMMANDER_UID = "CoMmAnDeRrEcOrDuId0123"
@@ -77,6 +77,7 @@ def ksm(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # no zoom_config.yaml in the default locations
     monkeypatch.setattr("src.config.DEFAULT_CONFIG_PATHS", [])
     monkeypatch.setattr("src.utils.is_running_in_docker", lambda: False)  # tests may run in a container
+    monkeypatch.setattr("src.utils.is_running_in_kubernetes", lambda: False)
     monkeypatch.setattr("src.config.KSM_SECRET_FILES",
                         {k: str(tmp_path / f"missing-{k}") for k in ("ksm_config", "commander_record", "zoom_record")})
     return state
@@ -181,3 +182,16 @@ def test_oauth_redirect_from_endpoint():
 def test_localhost_service_url_rewritten_in_docker(ksm, monkeypatch):
     monkeypatch.setattr("src.utils.is_running_in_docker", lambda: True)
     assert Config().keeper.service_url == "http://commander-zoom:8900/api/v2"
+
+
+def test_localhost_service_url_rewritten_in_kubernetes(ksm, monkeypatch):
+    monkeypatch.setattr("src.utils.is_running_in_kubernetes", lambda: True)
+    assert Config().keeper.service_url == "http://commander-zoom:8900/api/v2"
+
+
+def test_kubernetes_detected_from_service_host(monkeypatch):
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    assert utils.is_running_in_kubernetes() is True
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST")
+    monkeypatch.setattr("os.path.exists", lambda path: False)
+    assert utils.is_running_in_kubernetes() is False
