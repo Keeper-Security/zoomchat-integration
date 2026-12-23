@@ -90,12 +90,21 @@ def is_running_in_docker() -> bool:
     return False
 
 
+def is_running_in_kubernetes() -> bool:
+    """
+    Check if the application is running inside a Kubernetes pod.
+    """
+    return bool(os.environ.get('KUBERNETES_SERVICE_HOST')) or os.path.exists(
+        '/var/run/secrets/kubernetes.io/serviceaccount'
+    )
+
+
 def fix_service_url_for_docker(service_url: str) -> str:
     """
-    Replace localhost with the 'commander-zoom' service name in Docker
-    environments so containers can reach each other.
+    Replace localhost with the 'commander-zoom' service name in Docker and
+    Kubernetes environments so containers can reach each other.
     """
-    if not service_url or not is_running_in_docker():
+    if not service_url or not (is_running_in_docker() or is_running_in_kubernetes()):
         return service_url
 
     if 'localhost' in service_url.lower() or '127.0.0.1' in service_url:
