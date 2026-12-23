@@ -2,7 +2,7 @@
 
 All notable changes to the Keeper Zoom Team Chat app are documented in this file.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-23
 
 ### Added
 
@@ -20,4 +20,5 @@ All notable changes to the Keeper Zoom Team Chat app are documented in this file
 - Docker image `keeper/zoom-app` for linux/amd64 and linux/arm64. It runs as the non-root user `1000:1000` and reads
   its configuration from Keeper Secrets Manager records created by Commander's `zoom-app-setup`.
 
+[1.1.0]: https://github.com/Keeper-Security/zoomchat-integration/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Keeper-Security/zoomchat-integration/releases/tag/v1.0.0
