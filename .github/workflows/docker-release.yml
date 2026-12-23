@@ -1,0 +1,285 @@
+# Publishes a multi-arch image to Docker Hub on a version tag, then moves :latest after approval.
+#
+# The build job publishes only the immutable :vX.Y.Z and :<short-sha> tags. The promote job then
+# waits for a reviewer on the "release" environment; approving it copies the verified digest to
+# :latest. Commander's zoom-app-setup deploys keeper/zoom-app:latest, so approval is the step that
+# ships a release to users. Prereleases (-rc.N) never touch :latest.
+#
+# Docker Hub credentials come from Keeper Secrets Manager: the "publish" and "release"
+# environments each hold only KSM_CONFIG, and ksm-action reads the login and token from the
+# Keeper record.
+#
+# Release steps:
+#   1. Set __version__ in src/__init__.py and merge to main
+#   2. git tag v1.0.0-rc.1 && git push origin v1.0.0-rc.1   (optional prerelease)
+#   3. git tag v1.0.0 && git push origin v1.0.0
+#   4. Pull and check :v1.0.0, then approve the "release" deployment on the run page
+#      (Review deployments). Reject it to leave :latest where it is.
+
+name: Release Docker Image
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Fixed group, not ref-scoped, so concurrent tag pushes cannot race on the registry.
+concurrency:
+  group: docker-release
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: keeper/zoom-app
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      short_sha: ${{ steps.check.outputs.short_sha }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      # Checked out by resolved SHA rather than by ref, so a tag moved mid-run cannot
+      # cause one commit to be validated and another shipped.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Verify tag format and version parity
+        id: check
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-([0-9A-Za-z.-]+))?$ ]]; then
+            echo "::error::Tag '$TAG' must be vMAJOR.MINOR.PATCH[-prerelease], e.g. v1.0.0 or v1.0.0-rc.1"
+            exit 1
+          fi
+          BASE="${BASH_REMATCH[1]}"
+          PRE="${BASH_REMATCH[3]}"
+
+          APP_VERSION="$(sed -nE 's/^__version__ = "([^"]+)"$/\1/p' src/__init__.py)"
+          if [ "$BASE" != "$APP_VERSION" ]; then
+            echo "::error::Tag '$TAG' (version $BASE) does not match __version__ '$APP_VERSION' in src/__init__.py"
+            exit 1
+          fi
+
+          if [ -n "$PRE" ]; then PRERELEASE=true; else PRERELEASE=false; fi
+          {
+            echo "version=$TAG"
+            echo "short_sha=${GITHUB_SHA:0:7}"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version check passed: $TAG (version $BASE, prerelease=$PRERELEASE)"
+
+      - name: Tag must be reachable from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/${DEFAULT_BRANCH}"; then
+            echo "::error::$GITHUB_SHA is not an ancestor of origin/${DEFAULT_BRANCH}; refusing to release"
+            exit 1
+          fi
+          echo "Commit is on ${DEFAULT_BRANCH}"
+
+  build:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: publish
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Retrieve Docker Hub credentials from Keeper
+        id: ksm
+        uses: Keeper-Security/ksm-action@v2
+        with:
+          keeper-secret-config: ${{ secrets.KSM_CONFIG }}
+          secrets: |
+            T66bfIYovEokbFOAThgqbA/field/login > DOCKERHUB_USERNAME
+            T66bfIYovEokbFOAThgqbA/field/password > DOCKERHUB_TOKEN
+
+      # BuildKit provides its own emulators for cross-platform builds. QEMU is registered
+      # here so the arm64 image can also be executed in the smoke test below.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ steps.ksm.outputs.DOCKERHUB_USERNAME }}
+          password: ${{ steps.ksm.outputs.DOCKERHUB_TOKEN }}
+
+      # Version tags are immutable: a re-run or a moved tag must not replace a digest that
+      # may already be deployed.
+      - name: Refuse to overwrite a published version tag
+        run: |
+          set -uo pipefail
+          REF="${IMAGE_NAME}:${{ needs.validate.outputs.version }}"
+          out="$(docker buildx imagetools inspect "$REF" 2>&1)" && rc=0 || rc=$?
+          if [ "${rc}" -eq 0 ]; then
+            echo "::error::$REF already exists on Docker Hub. Bump the version instead."
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown|MANIFEST_UNKNOWN' <<<"$out"; then
+            echo "::error::Could not confirm whether $REF exists, failing closed. Registry response: $out"
+            exit 1
+          fi
+          echo "OK: $REF is not yet published"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Set explicitly: the default depends on repository visibility, and on a
+          # multi-arch build it appends unknown/unknown attestation manifests.
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}
+            ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.title=Keeper Zoom App
+            org.opencontainers.image.description=Self-hosted Keeper Zoom Team Chat app for credential access requests and approval workflows
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/Keeper-Security/zoomchat-integration
+            org.opencontainers.image.vendor=Keeper Security Inc.
+
+      # Referenced by tag rather than by digest: a digest pins one manifest, so `docker run`
+      # rejects --platform against it with "cannot overwrite digest".
+      - name: Smoke test both architectures
+        env:
+          REF: ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            echo "--- $platform"
+            docker pull --quiet --platform "$platform" "$REF"
+            docker run --rm --platform "$platform" --entrypoint python "$REF" \
+              -c 'import os, platform, sys; print(platform.machine(), sys.version.split()[0], "uid", os.getuid())'
+            out="$(docker run --rm --platform "$platform" "$REF" 2>&1 || true)"
+            if ! grep -q 'Missing required configuration' <<<"$out"; then
+              echo "::error::$platform did not exit with the expected configuration error"
+              printf '%s\n' "$out"
+              exit 1
+            fi
+            echo "$platform OK"
+          done
+
+      - name: Summary
+        run: |
+          {
+            echo "### Published \`${IMAGE_NAME}\`"
+            echo
+            echo "- \`${IMAGE_NAME}:${{ needs.validate.outputs.version }}\`"
+            echo "- \`${IMAGE_NAME}:${{ needs.validate.outputs.short_sha }}\`"
+            echo "- digest \`${{ steps.build.outputs.digest }}\`"
+            echo "- prerelease: \`${{ needs.validate.outputs.prerelease }}\`"
+            echo
+            if [ "${{ needs.validate.outputs.prerelease }}" = "true" ]; then
+              echo ':latest was not modified (prerelease).'
+            else
+              echo ':latest was not modified yet. Check the image, then approve the **release** deployment to promote it.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    needs: [validate, build]
+    if: needs.validate.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Required reviewers on this environment make the job wait for approval.
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      # Approval can come long after the build, so re-check that no higher GA tag was
+      # released in the meantime.
+      - name: Refuse to move :latest backwards
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          HIGHEST="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-' | sort -V | tail -1)"
+          if [ "$VERSION" != "$HIGHEST" ]; then
+            echo "::error::$VERSION is not the highest GA tag ($HIGHEST); refusing to move :latest backwards"
+            exit 1
+          fi
+          echo "OK: $VERSION is the highest GA tag"
+
+      - name: Retrieve Docker Hub credentials from Keeper
+        id: ksm
+        uses: Keeper-Security/ksm-action@v2
+        with:
+          keeper-secret-config: ${{ secrets.KSM_CONFIG }}
+          secrets: |
+            T66bfIYovEokbFOAThgqbA/field/login > DOCKERHUB_USERNAME
+            T66bfIYovEokbFOAThgqbA/field/password > DOCKERHUB_TOKEN
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ steps.ksm.outputs.DOCKERHUB_USERNAME }}
+          password: ${{ steps.ksm.outputs.DOCKERHUB_TOKEN }}
+
+      - name: Verify the source tag is a complete multi-arch image
+        run: |
+          set -euo pipefail
+          SRC="${IMAGE_NAME}:${VERSION}"
+          PLATFORMS="$(docker buildx imagetools inspect "$SRC" --raw \
+            | jq -r '.manifests[] | select(.platform.architecture != "unknown")
+                     | "\(.platform.os)/\(.platform.architecture)"' | sort -u)"
+          echo "Source platforms:"
+          printf '%s\n' "$PLATFORMS"
+          for required in linux/amd64 linux/arm64; do
+            if ! grep -qx "$required" <<<"$PLATFORMS"; then
+              echo "::error::$SRC is missing $required; refusing to promote a partial image"
+              exit 1
+            fi
+          done
+
+      - name: Point :latest at the released version
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE_NAME}:latest" \
+            "${IMAGE_NAME}:${VERSION}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:latest"
+
+      - name: Summary
+        run: |
+          {
+            echo "### \`${IMAGE_NAME}:latest\` now points at \`${VERSION}\`"
+            echo
+            echo 'Copied by digest, so :latest is identical to the verified image.'
+          } >> "$GITHUB_STEP_SUMMARY"
